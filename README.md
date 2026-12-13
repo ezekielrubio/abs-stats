@@ -1,5 +1,7 @@
 # abs-stats
 
+> **This is an independent fork** of [krzysztof-cloud/abs-stats](https://github.com/krzysztof-cloud/abs-stats). Images are published to `ghcr.io/ezekielrubio/abs-stats`; each build is smoke-tested and scanned for known vulnerabilities before it's published, and rebuilt weekly. See `CLAUDE.md` for how changes are made and `dev/` for local testing tools.
+
 A Tautulli-style stats dashboard for [Audiobookshelf](https://www.audiobookshelf.org/). It syncs listening data from your Audiobookshelf server into a local SQLite database and serves its own web UI.
 
 ## Features
@@ -33,7 +35,7 @@ History is stored locally, so it survives Audiobookshelf cleanups and migrations
    ```
 4. **Start:** `docker compose up -d --build`
 
-   Or skip building: a prebuilt image (amd64 and arm64) is published to `ghcr.io/krzysztof-cloud/abs-stats:latest` on every push to `main`. Replace the `build:` section with `image: ghcr.io/krzysztof-cloud/abs-stats:latest`.
+   Or skip building: a prebuilt image (amd64 and arm64) is published to `ghcr.io/ezekielrubio/abs-stats` on every push to `main`, tagged `latest` and with the commit SHA. Replace the `build:` section with `image: ghcr.io/ezekielrubio/abs-stats@sha256:<digest>` (the digest is in each build's run summary). Pinning by digest means an update only happens when you change it.
 5. **Open** `http://<host>:8484`. The first sync runs on startup and imports existing history.
 
 ## Configuration

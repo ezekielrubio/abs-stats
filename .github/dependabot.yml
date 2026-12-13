@@ -1,0 +1,16 @@
+version: 2
+updates:
+  # Proposes SHA bumps for the pinned GitHub Actions in .github/workflows
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Proposes base-image updates for the Dockerfile
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly

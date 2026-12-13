@@ -1,27 +1,99 @@
-name: Build and publish image
+name: Build, scan and publish image
+
+# Every action is pinned to a full commit SHA (with the version in a comment),
+# so a moved or hijacked tag can't change what runs here. Dependabot proposes updates.
 
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 9 * * 1"  # weekly rebuild so base-image security fixes keep flowing
   workflow_dispatch:
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
+  scan:
+    name: Build, smoke-test and scan
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build image for testing (amd64, not pushed)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: abs-stats:test
+
+      - name: Smoke test against a fake Audiobookshelf
+        run: |
+          python3 dev/fake_abs.py --port 9999 &
+          sleep 2
+          mkdir -p "$RUNNER_TEMP/data" && chmod 777 "$RUNNER_TEMP/data"
+          docker run -d --name abs-stats-test --network host --user 1000:1000 \
+            -e ABS_URL=http://127.0.0.1:9999 -e ABS_TOKEN=test -e TZ=UTC \
+            -v "$RUNNER_TEMP/data:/data" abs-stats:test
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8484/api/status | grep -q '"last_sync": [1-9]'; then break; fi
+            sleep 2
+          done
+          docker logs abs-stats-test
+          curl -fsS http://127.0.0.1:8484/api/users | python3 -c "import json,sys; u=json.load(sys.stdin); assert len(u) >= 2, u; print('users:', [x['username'] for x in u])"
+          curl -fsS http://127.0.0.1:8484/ | grep -q '<html'
+          docker rm -f abs-stats-test
+
+      - name: Vulnerability scan (fail on fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.70.0
+          image-ref: abs-stats:test
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+
+  publish:
+    name: Publish to GHCR
+    needs: scan
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+
+      - name: Build and push (amd64 + arm64)
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -31,5 +103,20 @@ jobs:
             ghcr.io/${{ github.repository }}:${{ github.sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.description=Tautulli-style stats dashboard for Audiobookshelf
             org.opencontainers.image.licenses=MIT
+
+      - name: Record the digest to pin on the server
+        run: |
+          {
+            echo "### Published image"
+            echo ""
+            echo "Pin this on the server:"
+            echo ""
+            echo '```'
+            echo "ghcr.io/${{ github.repository }}@${{ steps.push.outputs.digest }}"
+            echo '```'
+            echo ""
+            echo "Commit: \`${{ github.sha }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
