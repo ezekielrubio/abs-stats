@@ -111,6 +111,11 @@ MIGRATIONS = {
         "published_year": "TEXT", "media_type": "TEXT", "num_chapters": "INTEGER",
         "size": "INTEGER", "updated_at": "INTEGER",
     },
+    # Last-known book details, kept on each progress row so finished books stay readable after the
+    # item is removed from Audiobookshelf (books only marked finished have no sessions to fall back on).
+    "progress": {
+        "title": "TEXT", "author": "TEXT", "narrator": "TEXT", "series": "TEXT", "duration": "REAL",
+    },
 }
 
 
@@ -222,6 +227,8 @@ def sync_items(db, notify_new):
             page += 1
             if not results or page * 500 >= data.get("total", 0):
                 break
+    # Save details for progress rows while removed items are still in library_items, then drop them.
+    remember_progress_details(db)
     for gone in known - seen_items:
         db.execute("DELETE FROM library_items WHERE id = ?", (gone,))
     for (lib_id,) in db.execute("SELECT id FROM libraries").fetchall():
@@ -321,13 +328,68 @@ def sync_users(db, notify_finished):
             is_fin = 1 if p.get("isFinished") else 0
             if notify_finished and is_fin and (prev is None or not prev[0]):
                 finished.append((full.get("username"), p.get("libraryItemId")))
+            # Upsert so the saved book details (title, author, ...) are never overwritten with blanks.
             db.execute(
-                "INSERT OR REPLACE INTO progress VALUES (?,?,?,?,?,?,?,?,?)",
+                """INSERT INTO progress (user_id, username, library_item_id, episode_id, progress, is_finished,
+                                         started_at, finished_at, last_update, duration)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT (user_id, library_item_id, episode_id) DO UPDATE SET
+                     username = excluded.username, progress = excluded.progress, is_finished = excluded.is_finished,
+                     started_at = excluded.started_at, finished_at = excluded.finished_at,
+                     last_update = excluded.last_update, duration = COALESCE(excluded.duration, progress.duration)""",
                 (u["id"], full.get("username"), p.get("libraryItemId"), ep, p.get("progress"),
-                 is_fin, p.get("startedAt"), p.get("finishedAt"), p.get("lastUpdate")),
+                 is_fin, p.get("startedAt"), p.get("finishedAt"), p.get("lastUpdate"), p.get("duration") or None),
             )
+    remember_progress_details(db)
     log.info("users synced: %d newly finished", len(finished))
     return finished
+
+
+def remember_progress_details(db):
+    """Copy book details onto progress rows: from the library while the item exists (so metadata
+    edits in ABS carry over), otherwise from listening sessions if the row has nothing saved yet."""
+    db.execute("""UPDATE progress SET title = i.title, author = i.author, narrator = i.narrator, series = i.series,
+                    duration = COALESCE(i.duration, progress.duration)
+                  FROM library_items i WHERE i.id = progress.library_item_id AND i.title IS NOT NULL""")
+    db.execute("""UPDATE progress SET
+                    title = (SELECT MAX(s.title) FROM sessions s WHERE s.library_item_id = progress.library_item_id),
+                    author = (SELECT MAX(s.author) FROM sessions s WHERE s.library_item_id = progress.library_item_id),
+                    narrator = (SELECT MAX(s.narrator) FROM sessions s WHERE s.library_item_id = progress.library_item_id),
+                    duration = COALESCE(duration,
+                      (SELECT MAX(s.duration) FROM sessions s WHERE s.library_item_id = progress.library_item_id))
+                  WHERE title IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM library_items i WHERE i.id = progress.library_item_id)
+                    AND EXISTS (SELECT 1 FROM sessions s WHERE s.library_item_id = progress.library_item_id
+                                AND s.title IS NOT NULL)""")
+
+
+COVER_PREFETCH = 40  # covers fetched ahead of time per sync
+
+
+def prefetch_covers(db):
+    """Cache covers for every book someone has progress on, so they still show after the item is
+    removed from ABS. Books whose cover can't be fetched are retried after COVER_MAX_AGE."""
+    os.makedirs(COVER_DIR, exist_ok=True)
+    fetched = 0
+    for (iid,) in db.execute("""SELECT DISTINCT p.library_item_id FROM progress p
+                                JOIN library_items i ON i.id = p.library_item_id""").fetchall():
+        if fetched >= COVER_PREFETCH:
+            break
+        if not iid or not SAFE_ID.match(iid):
+            continue
+        path = os.path.join(COVER_DIR, iid)
+        missing = path + ".missing"
+        if os.path.exists(path):
+            continue
+        if os.path.exists(missing) and time.time() - os.path.getmtime(missing) < COVER_MAX_AGE:
+            continue
+        fetched += 1
+        if fetch_cover(iid) is None:
+            open(missing, "w").close()
+        elif os.path.exists(missing):
+            os.remove(missing)
+    if fetched:
+        log.info("covers prefetched: %d", fetched)
 
 
 def post(url, body, headers):
@@ -422,6 +484,10 @@ def run_once(db):
         sync_chapters(db)
     except Exception as e:
         log.warning("chapter sync failed: %s", e)
+    try:
+        prefetch_covers(db)
+    except Exception as e:
+        log.warning("cover prefetch failed: %s", e)
     set_state(db, "initialized", "1")
     set_state(db, "last_sync", started)
     db.commit()
@@ -569,8 +635,8 @@ def api_home(db, q):
         "recently_added": rows(db, """SELECT id, title, author, added_at FROM library_items
                    ORDER BY added_at DESC LIMIT 16"""),
         "recently_finished": rows(db, """SELECT p.user_id, p.username, p.library_item_id AS item_id,
-                   COALESCE(i.title, (SELECT MAX(title) FROM sessions WHERE library_item_id = p.library_item_id)) AS title,
-                   i.author, p.finished_at FROM progress p LEFT JOIN library_items i ON i.id = p.library_item_id
+                   COALESCE(i.title, p.title) AS title, COALESCE(i.author, p.author) AS author,
+                   p.finished_at FROM progress p LEFT JOIN library_items i ON i.id = p.library_item_id
                    WHERE p.is_finished = 1 AND p.finished_at IS NOT NULL
                    ORDER BY p.finished_at DESC LIMIT 16"""),
     }
@@ -625,15 +691,14 @@ def api_user(db, uid):
     u["finished_count"] = db.execute("SELECT COUNT(*) FROM progress WHERE user_id=? AND is_finished=1", (uid,)).fetchone()[0]
     u["clients"] = rows(db, """SELECT COALESCE(NULLIF(client,''),'Unknown') AS name, SUM(time_listening) AS seconds,
                     COUNT(*) AS sessions FROM sessions WHERE user_id = ? GROUP BY name ORDER BY seconds DESC""", (uid,))
-    u["in_progress"] = rows(db, """SELECT p.library_item_id AS item_id, COALESCE(i.title,
-                    (SELECT MAX(title) FROM sessions WHERE library_item_id = p.library_item_id)) AS title,
-                    i.author, p.progress, p.last_update FROM progress p
+    u["in_progress"] = rows(db, """SELECT p.library_item_id AS item_id, COALESCE(i.title, p.title) AS title,
+                    COALESCE(i.author, p.author) AS author, p.progress, p.last_update FROM progress p
                     LEFT JOIN library_items i ON i.id = p.library_item_id
                     WHERE p.user_id = ? AND p.is_finished = 0 AND p.progress > 0 AND p.episode_id = ''
                     ORDER BY p.last_update DESC LIMIT 12""", (uid,))
-    u["finished"] = rows(db, """SELECT p.library_item_id AS item_id, COALESCE(i.title,
-                    (SELECT MAX(title) FROM sessions WHERE library_item_id = p.library_item_id)) AS title,
-                    i.author, p.finished_at FROM progress p LEFT JOIN library_items i ON i.id = p.library_item_id
+    u["finished"] = rows(db, """SELECT p.library_item_id AS item_id, COALESCE(i.title, p.title) AS title,
+                    COALESCE(i.author, p.author) AS author, p.finished_at FROM progress p
+                    LEFT JOIN library_items i ON i.id = p.library_item_id
                     WHERE p.user_id = ? AND p.is_finished = 1 ORDER BY p.finished_at DESC LIMIT 12""", (uid,))
     return u
 
@@ -645,6 +710,12 @@ def api_item(db, iid):
         item = one(db, """SELECT library_item_id AS id, MAX(title) AS title, MAX(author) AS author,
                           MAX(narrator) AS narrator, MAX(duration) AS duration, MAX(genres) AS genres
                           FROM sessions WHERE library_item_id = ? GROUP BY library_item_id""", (iid,))
+        if not item:
+            # Never played in ABS (e.g. only marked finished): use the details saved on progress rows.
+            item = one(db, """SELECT library_item_id AS id, MAX(title) AS title, MAX(author) AS author,
+                              MAX(narrator) AS narrator, MAX(series) AS series, MAX(duration) AS duration
+                              FROM progress WHERE library_item_id = ? AND title IS NOT NULL
+                              GROUP BY library_item_id""", (iid,))
         if not item:
             raise NotFound()
         item["removed"] = True

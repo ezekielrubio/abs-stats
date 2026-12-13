@@ -42,20 +42,26 @@ def main():
             ctx = browser.new_context(color_scheme="dark", **opts)
             page = ctx.new_page()
             page.route("**/*", lambda r: r.continue_() if urlparse(r.request.url).netloc == host else r.abort())
-            errors = []
+            errors, bad_responses = [], []
             page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
             page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("response", lambda r: bad_responses.append((r.status, urlparse(r.url).path)) if r.status >= 400 else None)
             page.goto(args.url + "/#/")
             page.wait_for_timeout(1000)
             page.select_option("#range", "0")  # all time
             for name, frag in PAGES:
                 errors.clear()
+                bad_responses.clear()
                 page.goto(f"{args.url}/{frag}")
                 page.wait_for_timeout(1500)
                 fired = page.evaluate("window.__xss || 0")
                 page.screenshot(path=str(out / f"{label}-{name}.png"), full_page=True)
                 # Blocked outside requests show up as console errors; they aren't app errors.
                 real = [e for e in errors if "net::ERR_FAILED" not in e and "ERR_BLOCKED" not in e]
+                # A missing cover is normal (book removed from ABS before its cover was cached); the page hides it.
+                if bad_responses and all(s == 404 and p.startswith("/cover/") for s, p in bad_responses):
+                    real = [e for e in real if "status of 404" not in e]
+                real += [f"HTTP {s} {p}" for s, p in bad_responses if not (s == 404 and p.startswith("/cover/"))]
                 status = "ok" if not fired and not real else "FAIL"
                 failed |= status == "FAIL"
                 print(f"{status:4} {label:7} {name:22} xss_fired={fired} console_errors={real[:3]}")

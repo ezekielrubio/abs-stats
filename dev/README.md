@@ -13,6 +13,7 @@ Nothing here is part of the image. These let you run and check abs-stats without
 ```sh
 python3 dev/fake_abs.py                 # http://127.0.0.1:9999
 python3 dev/fake_abs.py --xss           # inject HTML/JS payloads into every text field
+python3 dev/fake_abs.py --remove li_000,li_003   # simulate deleting books (covers then 404, like ABS)
 ```
 
 Standard library only. CI uses it for the smoke test.
@@ -23,6 +24,14 @@ Standard library only. CI uses it for the smoke test.
 mkdir -p /tmp/abs-dev
 ABS_URL=http://127.0.0.1:9999 ABS_TOKEN=x TZ=UTC DB_PATH=/tmp/abs-dev/abs-stats.db python3 app.py
 # open http://127.0.0.1:8484
+```
+
+## Removal test
+
+`test_removal.sh` syncs, deletes two books from the fake library (one only marked finished, one listened to), syncs again, and checks both still show their title, author and cover, and that no sessions or progress rows were lost. CI runs it on every build.
+
+```sh
+dev/test_removal.sh
 ```
 
 ## UI check

@@ -7,6 +7,7 @@ were listened to and then removed from the library, and one book only marked fin
 
     python3 dev/fake_abs.py                # http://127.0.0.1:9999
     python3 dev/fake_abs.py --xss          # also inject HTML/JS payloads into metadata
+    python3 dev/fake_abs.py --remove li_000,li_003   # simulate deleting books from the library
 
 Then run abs-stats against it:
 
@@ -57,7 +58,7 @@ REMOVED = [("Mickey7", "Edward Ashton", "Matt Paul", "Science Fiction", 9.6),
 PALETTE = [(46, 64, 87), (122, 60, 48), (52, 92, 70), (88, 60, 110), (140, 104, 40), (40, 96, 112), (110, 48, 70)]
 
 
-def build(xss):
+def build(xss, remove=()):
     random.seed(7)
     now = datetime.now(timezone.utc)
     ms = lambda d: int(d.timestamp() * 1000)
@@ -143,6 +144,8 @@ def build(xss):
                       "duration": cit["duration"], "startTime": cpos, "currentTime": cpos + 900, "timeListening": 900,
                       "startedAt": ms(now - timedelta(minutes=15)), "updatedAt": ms(now),
                       "date": now.strftime("%Y-%m-%d"), "dayOfWeek": now.strftime("%A")}]
+    # Simulate deleting books from ABS: they leave the library (and covers 404), progress and sessions stay.
+    items = [it for it in items if it["id"] not in set(remove)]
     return {"items": items, "by_id": by_id, "users": users, "sessions": sessions, "progress": progress,
             "open": open_sessions, "now": now, "library_name": tag("Audiobooks"), "chapter_title": tag("Chapter")}
 
@@ -209,7 +212,7 @@ def make_handler(d):
                 return self.reply({"sessions": s[page * per:(page + 1) * per], "numPages": (len(s) + per - 1) // per,
                                    "total": len(s)})
             if len(p) == 4 and p[:2] == ["api", "items"] and p[3] == "cover":
-                it = d["by_id"].get(p[2])
+                it = next((x for x in d["items"] if x["id"] == p[2]), None)  # removed books have no cover
                 if not it:
                     return self.reply({"error": "not found"}, 404)
                 return self.reply(png(PALETTE[sum(map(ord, it["author"])) % len(PALETTE)]), ctype="image/png")
@@ -225,8 +228,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, default=9999)
     ap.add_argument("--xss", action="store_true", help="inject HTML/JS payloads into every text field")
+    ap.add_argument("--remove", default="", help="comma-separated item ids to leave out of the library")
     args = ap.parse_args()
-    d = build(args.xss)
+    d = build(args.xss, [x for x in args.remove.split(",") if x])
     print(f"fake ABS on http://127.0.0.1:{args.port}: {len(d['items'])} items, {len(d['sessions'])} sessions"
           + (" (XSS payloads on)" if args.xss else ""), file=sys.stderr, flush=True)
     ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(d)).serve_forever()
