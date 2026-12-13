@@ -25,6 +25,19 @@ WEB_PORT = int(os.environ.get("WEB_PORT", "8484"))
 STATS_USERNAME = os.environ.get("STATS_USERNAME", "abs-stats")
 DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
 NTFY_URL = os.environ.get("NTFY_URL", "").strip()
+# Hostnames the web UI answers to (comma-separated, no ports), e.g. "100.64.0.1,abs-stats.example.ts.net".
+# localhost is always allowed. Unset: any hostname is accepted (not recommended: DNS-rebinding risk).
+ALLOWED_HOSTS = {h.strip().lower().strip("[]") for h in os.environ.get("ALLOWED_HOSTS", "").split(",") if h.strip()}
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                               "img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; "
+                               "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
 OVERLAP_MS = 6 * 3600 * 1000
 RETRY_SECONDS = 60
 COVER_MAX_AGE = 7 * 86400
@@ -748,7 +761,8 @@ ROUTES = {"status": api_status, "activity": api_activity, "summary": api_summary
 ID_ROUTES = {"user": api_user, "item": api_item, "library": api_library_recent}
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
-                ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png"}
+                ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+                ".woff2": "font/woff2"}
 
 
 def fetch_cover(item_id):
@@ -796,13 +810,41 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache or "no-store")
+        for k, v in SECURITY_HEADERS.items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
     def send_json(self, data, code=200):
         self.send(code, json.dumps(data, default=str).encode(), "application/json")
 
+    def host_allowed(self):
+        """Reject requests addressed to an unknown hostname. This blocks DNS rebinding, where a web page
+        on another site points its own hostname at this server to read the API from the browser."""
+        if not ALLOWED_HOSTS:
+            return True
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host.startswith("["):  # [::1]:8484
+            host = host[1:host.find("]")] if "]" in host else ""
+        else:
+            host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+        return host in ALLOWED_HOSTS or host in LOCAL_HOSTS
+
+    def same_origin_write(self):
+        """Only accept state-changing requests from this app's own pages (blocks cross-site requests)."""
+        if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+            return False
+        origin = self.headers.get("Origin")
+        if origin and urllib.parse.urlparse(origin).netloc.lower() != (self.headers.get("Host") or "").lower():
+            return False
+        # A JSON content type can't be sent cross-site without a CORS preflight, which this server never approves.
+        return (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() == "application/json"
+
     def do_POST(self):
+        if not self.host_allowed():
+            return self.send_json({"error": "forbidden"}, 403)
+        if not self.same_origin_write():
+            return self.send_json({"error": "forbidden"}, 403)
         if self.path == "/api/sync":
             SYNC_NOW.set()
             return self.send_json({"ok": True}, 202)
@@ -826,6 +868,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"error": "not found"}, 404)
 
     def do_GET(self):
+        if not self.host_allowed():
+            return self.send_json({"error": "forbidden"}, 403)
         u = urllib.parse.urlparse(self.path)
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
         parts = [p for p in u.path.split("/") if p]
@@ -859,15 +903,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "not found"}, 404)
         except ValueError as e:
             self.send_json({"error": str(e)}, 400)
-        except Exception as e:
+        except Exception:
             log.exception("request failed: %s", self.path)
-            self.send_json({"error": f"{type(e).__name__}: {e}"}, 500)
+            self.send_json({"error": "internal error, see the container log"}, 500)
 
 
 def main():
     init_db()
     threading.Thread(target=poll_loop, daemon=True).start()
     log.info("web UI on port %d", WEB_PORT)
+    if ALLOWED_HOSTS:
+        log.info("web UI answers to: %s (plus localhost)", ", ".join(sorted(ALLOWED_HOSTS)))
+    else:
+        log.warning("ALLOWED_HOSTS is not set: the web UI answers to any hostname (DNS-rebinding risk)")
     ThreadingHTTPServer(("0.0.0.0", WEB_PORT), Handler).serve_forever()
 
 

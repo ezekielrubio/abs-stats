@@ -45,16 +45,27 @@ jobs:
           python3 dev/fake_abs.py --port 9999 &
           sleep 2
           mkdir -p "$RUNNER_TEMP/data" && chmod 777 "$RUNNER_TEMP/data"
-          docker run -d --name abs-stats-test --network host --user 1000:1000 \
-            -e ABS_URL=http://127.0.0.1:9999 -e ABS_TOKEN=test -e TZ=UTC \
+          docker run -d --name abs-stats-test --network host \
+            -e ABS_URL=http://127.0.0.1:9999 -e ABS_TOKEN=test -e TZ=UTC -e ALLOWED_HOSTS=100.64.0.1 \
             -v "$RUNNER_TEMP/data:/data" abs-stats:test
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8484/api/status | grep -q '"last_sync": [1-9]'; then break; fi
             sleep 2
           done
           docker logs abs-stats-test
+          test "$(docker inspect abs-stats-test --format '{{.Config.User}}')" = "1000:1000"
           curl -fsS http://127.0.0.1:8484/api/users | python3 -c "import json,sys; u=json.load(sys.stdin); assert len(u) >= 2, u; print('users:', [x['username'] for x in u])"
           curl -fsS http://127.0.0.1:8484/ | grep -q '<html'
+          code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+          check() { got=$(code "${@:2}"); echo "$1: $got"; test "$got" = "${1%% *}"; }
+          check "200 allowed host"           -H 'Host: 100.64.0.1:8484' http://127.0.0.1:8484/api/status
+          check "403 unknown host"           -H 'Host: evil.example' http://127.0.0.1:8484/api/users
+          check "403 cross-site text POST"   -X POST -H 'Content-Type: text/plain' --data '{}' http://127.0.0.1:8484/api/sync
+          check "403 foreign Origin"         -X POST -H 'Content-Type: application/json' -H 'Origin: https://evil.example' --data '{}' http://127.0.0.1:8484/api/sync
+          check "403 Sec-Fetch-Site"         -X POST -H 'Content-Type: application/json' -H 'Sec-Fetch-Site: cross-site' --data '{}' http://127.0.0.1:8484/api/sync
+          check "202 same-origin JSON POST"  -X POST -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:8484' --data '{}' http://127.0.0.1:8484/api/sync
+          curl -fsS -D - -o /dev/null http://127.0.0.1:8484/ | grep -qi "^content-security-policy: default-src 'self'"
+          curl -fsS -D - -o /dev/null http://127.0.0.1:8484/static/figtree-latin-400-normal.woff2 | grep -qi '^content-type: font/woff2'
           docker rm -f abs-stats-test
 
       - name: Vulnerability scan (fail on fixable HIGH/CRITICAL)

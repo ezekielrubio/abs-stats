@@ -1,6 +1,6 @@
 # abs-stats
 
-> **This is an independent fork** of [krzysztof-cloud/abs-stats](https://github.com/krzysztof-cloud/abs-stats). Images are published to `ghcr.io/ezekielrubio/abs-stats`; each build is smoke-tested and scanned for known vulnerabilities before it's published, and rebuilt weekly. See `CLAUDE.md` for how changes are made and `dev/` for local testing tools.
+> **This is an independent fork** of [krzysztof-cloud/abs-stats](https://github.com/krzysztof-cloud/abs-stats). Images are published to `ghcr.io/ezekielrubio/abs-stats`; each build is smoke-tested and scanned for known vulnerabilities before it's published. GitHub also rebuilds and rescans the image automatically every week, so a newly found vulnerability fails a build and sends an email; a server pinned to a digest only changes when you deploy a new one. See `CLAUDE.md` for how changes are made and `dev/` for local testing tools.
 
 A Tautulli-style stats dashboard for [Audiobookshelf](https://www.audiobookshelf.org/). It syncs listening data from your Audiobookshelf server into a local SQLite database and serves its own web UI.
 
@@ -50,6 +50,7 @@ History is stored locally, so it survives Audiobookshelf cleanups and migrations
 | `STATS_USERNAME` | `abs-stats` | Service account name, excluded from user stats |
 | `TZ` | `America/New_York` | Timezone for daily and hourly grouping |
 | `WEB_PORT` | `8484` | Port the web UI listens on |
+| `ALLOWED_HOSTS` | empty | Comma-separated hostnames or IPs the web UI answers to, without ports (e.g. `100.64.0.1,stats.example.ts.net`). `localhost` is always allowed. Requests for any other hostname get 403, which blocks DNS-rebinding attacks from web pages. Empty accepts any hostname and logs a warning |
 | `DB_PATH` | `/data/abs-stats.db` | Database location inside the container |
 | `DISCORD_WEBHOOK_URL` | empty | Optional Discord notifications |
 | `NTFY_URL` | empty | Optional ntfy topic URL |
@@ -57,6 +58,10 @@ History is stored locally, so it survives Audiobookshelf cleanups and migrations
 ## Security
 
 - The web UI has **no login**. Keep it on your LAN or put it behind a reverse proxy with authentication.
+- Set `ALLOWED_HOSTS` to the address you open the dashboard at, so web pages on other sites can't read it through your browser.
+- State-changing requests (Sync now, sync interval) are accepted only from the app's own pages: JSON body, same origin.
+- Pages are served with a strict Content-Security-Policy, and fonts are bundled, so the browser loads nothing from other sites.
+- The container runs as an unprivileged user (uid 1000) by default.
 - The API token gives admin access to Audiobookshelf. It lives only in `.env`, which is git-ignored. Never commit it.
 
 ## Notes

@@ -12,6 +12,9 @@ try { const r = localStorage.getItem("abs-range"); if (r !== null) rangeSel.valu
 
 // ------------------------------------------------------------ helpers
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// Hide covers that fail to load. Done here instead of an inline onerror attribute, which the
+// Content-Security-Policy blocks. Image error events don't bubble, so listen in the capture phase.
+document.addEventListener("error", (e) => { if (e.target instanceof HTMLImageElement && e.target.hasAttribute("data-cover")) e.target.remove(); }, true);
 const days = () => rangeSel.value;
 const rangeLabel = () => rangeSel.options[rangeSel.selectedIndex].text.toLowerCase();
 
@@ -84,7 +87,7 @@ function cover(id, title, pct) {
   const bar = pct != null ? `<span class="bar"><i style="width:${Math.min(100, Math.max(0, pct * 100))}%"></i></span>` : "";
   const ph = `<span class="ph">${esc(title || "")}</span>`;
   if (!id) return `<span class="cover">${ph}${bar}</span>`;
-  return `<span class="cover">${ph}<img loading="lazy" alt="" src="/cover/${esc(id)}" onerror="this.remove()">${bar}</span>`;
+  return `<span class="cover">${ph}<img loading="lazy" alt="" src="/cover/${esc(id)}" data-cover>${bar}</span>`;
 }
 const itemLink = (id, inner) => id ? `<a href="#/item/${esc(id)}">${inner}</a>` : inner;
 
@@ -496,7 +499,7 @@ async function refreshStatus() {
 
 $("#sync").onclick = async () => {
   $("#sync").disabled = true;
-  await fetch("/api/sync", { method: "POST" });
+  await fetch("/api/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   const before = (await refreshStatus())?.last_sync;
   const poll = setInterval(async () => {
     const s = await refreshStatus();
