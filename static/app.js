@@ -379,10 +379,9 @@ async function pageUser(id) {
       <h2>Currently listening</h2>
       ${shelf(u.in_progress, (i) => ({ id: i.item_id, t: i.title, s: i.author, s2: `${Math.round((i.progress || 0) * 100)}%, ${ago(i.last_listened)}`, pct: i.progress }), "No books in progress.")}
     </section>
-    <section class="cols">
-      <div><h2>Recently finished</h2>${shelf(u.finished, (i) => ({ id: i.item_id, t: i.title, s: i.author, s2: dateOnly(i.finished_at) }), "No finished books yet.")}
-        ${u.finished_count ? `<div class="pager"><a href="#/books?user=${encodeURIComponent(id)}&status=fin&sort=finished">See all ${n(u.finished_count)} finished books</a></div>` : ""}</div>
-      <div><h2>Clients</h2>${u.clients.length ? `<div class="table-wrap"><table><tbody>${u.clients.map((c) => `<tr><td>${esc(c.name)}</td><td class="num muted">${n(c.sessions)} sessions</td><td class="num">${dur(c.seconds)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state">No sessions yet.</div>`}</div>
+    <section>
+      <h2>Recently finished</h2>${shelf(u.finished, (i) => ({ id: i.item_id, t: i.title, s: i.author, s2: dateOnly(i.finished_at) }), "No finished books yet.")}
+      ${u.finished_count ? `<div class="pager"><a href="#/books?user=${encodeURIComponent(id)}&status=fin&sort=finished">See all ${n(u.finished_count)} finished books</a></div>` : ""}
     </section>
     <section>
       <h2>Recent history</h2>
