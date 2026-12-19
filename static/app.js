@@ -389,6 +389,7 @@ function statusCell(st, removed) {
 const ALL_FILTERS = [["all", "All books"], ["fin_all", "Finished by everyone"], ["fin_any", "Finished by anyone"],
   ["prog_any", "In progress by anyone"], ["none_all", "Not started by anyone"]];
 const USER_FILTERS = [["all", "All books"], ["fin", "Finished"], ["prog", "In progress"], ["none", "Not started"]];
+const DATE_FILTERS = [["all", "All time"], ["30", "Last 30 days"], ["365", "Past year"], ["custom", "Custom range"]];
 
 // A spreadsheet treats cells starting with = + - @ as formulas; book metadata is untrusted, so neutralise them.
 const csvCell = (v) => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
@@ -405,33 +406,60 @@ async function pageBooks(params) {
   const state = {
     user: users.some((u) => u.id === params.get("user")) ? params.get("user") : "",
     status: params.get("status") || "all", search: params.get("search") || "", sort: params.get("sort") || "title",
+    date: DATE_FILTERS.some(([v]) => v === params.get("date")) ? params.get("date") : "all",
+    from: params.get("from") || "", to: params.get("to") || "",
   };
 
+  // Date filter: finished books count by their finish date, in-progress books by when they were last listened to.
+  // "Not started" has no date, so it isn't affected.
+  const dayStart = (v) => { const [y, m, dd] = v.split("-").map(Number); return new Date(y, m - 1, dd).getTime(); };
+  const range = () => {
+    if (state.date === "30" || state.date === "365") return [Date.now() - Number(state.date) * 86400000, Infinity];
+    if (state.date === "custom" && (state.from || state.to)) {
+      let [a, b] = [state.from, state.to];
+      if (a && b && a > b) [a, b] = [b, a];
+      return [a ? dayStart(a) : 0, b ? dayStart(b) + 86400000 - 1 : Infinity];
+    }
+    return null;
+  };
+  const rangeText = () => {
+    const r = range();
+    if (!r) return "";
+    if (state.date === "30") return " in the last 30 days";
+    if (state.date === "365") return " in the past year";
+    const f = (ms) => new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+    if (r[0] && r[1] !== Infinity) return ` between ${f(r[0])} and ${f(r[1])}`;
+    return r[0] ? ` since ${f(r[0])}` : ` through ${f(r[1])}`;
+  };
+  // A user's status for a book once the date filter applies: "out" = finished or started, but outside the range.
+  const eff = (b, uid) => {
+    const st = b.st[uid], r = range();
+    if (st.s === "none" || !r) return st.s;
+    return st.at && st.at >= r[0] && st.at <= r[1] ? st.s : "out";
+  };
   const counts = (uid) => {
-    const c = { fin: 0, prog: 0, none: 0 };
-    for (const b of books) { const s = b.st[uid].s; if (s !== "none" || !b.removed) c[s]++; }
+    const c = { fin: 0, prog: 0, none: 0, out: 0 };
+    for (const b of books) { const s = eff(b, uid); if (s !== "none" || !b.removed) c[s]++; }
     return c;
   };
   const live = books.filter((b) => !b.removed);
-  const finAll = books.filter((b) => users.length && users.every((u) => b.st[u.id].s === "fin")).length;
-  const finAny = books.filter((b) => users.some((u) => b.st[u.id].s === "fin")).length;
-  const noneAll = live.filter((b) => users.every((u) => b.st[u.id].s === "none")).length;
 
   view.innerHTML = `
     <section style="margin-top:.5rem">
       <h1>Books</h1>
       <p class="muted">Every book in your libraries with each listener's status, plus finished or started books that have since been removed.</p>
-      <div class="windows" style="margin-top:1rem">
-        ${users.map((u) => { const c = counts(u.id); return `<div><b class="num">${n(c.fin)}</b><span>finished by ${esc(u.username)}<br>${n(c.prog)} in progress, ${n(c.none)} not started</span></div>`; }).join("")}
-        ${users.length > 1 ? `<div><b class="num">${n(finAll)}</b><span>finished by everyone<br>${n(finAny)} finished by anyone</span></div>
-        <div><b class="num">${n(noneAll)}</b><span>not started by anyone<br>of ${n(live.length)} books in the library</span></div>` : ""}
-      </div>
+      <div class="windows" id="b-summary" style="margin-top:1rem"></div>
+      <p class="muted small" id="b-range-note" hidden></p>
     </section>
     <section>
       <div class="toolbar">
         <input id="b-search" type="search" placeholder="Search title, author or series" value="${esc(state.search)}">
         <select id="b-user"><option value="">All users</option>${users.map((u) => `<option value="${esc(u.id)}" ${u.id === state.user ? "selected" : ""}>${esc(u.username)}</option>`).join("")}</select>
         <select id="b-status"></select>
+        <select id="b-date" aria-label="Date range">${DATE_FILTERS.map(([v, l]) => `<option value="${v}" ${v === state.date ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <span id="b-custom" class="date-range" ${state.date === "custom" ? "" : "hidden"}>
+          <input id="b-from" type="date" aria-label="From" value="${esc(state.from)}"> to <input id="b-to" type="date" aria-label="To" value="${esc(state.to)}">
+        </span>
         <select id="b-sort">
           ${[["title", "Sort by title"], ["author", "Sort by author"], ["finished", "Recently finished"], ["active", "Recently listened"], ["added", "Recently added"]]
             .map(([v, l]) => `<option value="${v}" ${v === state.sort ? "selected" : ""}>${l}</option>`).join("")}
@@ -444,7 +472,7 @@ async function pageBooks(params) {
 
   const scope = () => (state.user ? users.filter((u) => u.id === state.user) : users);
   const matches = (b) => {
-    const sts = scope().map((u) => b.st[u.id].s);
+    const sts = scope().map((u) => eff(b, u.id));
     switch (state.status) {
       case "fin": return sts[0] === "fin";
       case "prog": return sts[0] === "prog";
@@ -453,7 +481,7 @@ async function pageBooks(params) {
       case "fin_any": return sts.some((s) => s === "fin");
       case "prog_any": return sts.some((s) => s === "prog");
       case "none_all": return !b.removed && sts.every((s) => s === "none");
-      default: return true;
+      default: return !range() || sts.some((s) => s === "fin" || s === "prog");
     }
   };
   const latest = (b, kind) => Math.max(0, ...scope().map((u) => { const s = b.st[u.id]; return (kind === "fin" ? s.s === "fin" : s.s !== "none") ? s.at || 0 : 0; }));
@@ -466,7 +494,21 @@ async function pageBooks(params) {
     return list.sort(sorters[state.sort] || sorters.title);
   };
 
+  const renderSummary = () => {
+    const sfx = rangeText();
+    const finAll = books.filter((b) => users.length && users.every((u) => eff(b, u.id) === "fin")).length;
+    const finAny = books.filter((b) => users.some((u) => eff(b, u.id) === "fin")).length;
+    const noneAll = live.filter((b) => users.every((u) => b.st[u.id].s === "none")).length;
+    $("#b-summary").innerHTML = users.map((u) => { const c = counts(u.id);
+        return `<div><b class="num">${n(c.fin)}</b><span>finished by ${esc(u.username)}${esc(sfx)}<br>${n(c.prog)} ${sfx ? "listened to, not finished" : "in progress"}, ${n(c.none)} not started</span></div>`; }).join("")
+      + (users.length > 1 ? `<div><b class="num">${n(finAll)}</b><span>finished by everyone${esc(sfx)}<br>${n(finAny)} finished by anyone</span></div>
+        <div><b class="num">${n(noneAll)}</b><span>not started by anyone<br>of ${n(live.length)} books in the library</span></div>` : "");
+    const note = $("#b-range-note");
+    note.hidden = !sfx;
+    note.textContent = sfx ? `Showing books finished or last listened to${sfx}. "Not started" isn't affected by dates.` : "";
+  };
   const render = () => {
+    renderSummary();
     const list = visible();
     const cols = scope();
     $("#b-info").textContent = `${n(list.length)} of ${n(books.length)} books`;
@@ -486,7 +528,8 @@ async function pageBooks(params) {
   };
   // Keep the filters in the address so the view can be bookmarked; replaceState doesn't re-run the router.
   const remember = () => {
-    const qs = new URLSearchParams(Object.entries(state).filter(([k, v]) => v && !(k === "status" && v === "all") && !(k === "sort" && v === "title")));
+    const qs = new URLSearchParams(Object.entries(state).filter(([k, v]) => v && !(k === "status" && v === "all") && !(k === "sort" && v === "title")
+      && !(k === "date" && v === "all") && !((k === "from" || k === "to") && state.date !== "custom")));
     history.replaceState(null, "", `#/books${qs.toString() ? "?" + qs : ""}`);
   };
   const update = () => { remember(); render(); };
@@ -497,6 +540,9 @@ async function pageBooks(params) {
   $("#b-user").onchange = (e) => { state.user = e.target.value; setStatusOptions(); update(); };
   $("#b-status").onchange = (e) => { state.status = e.target.value; update(); };
   $("#b-sort").onchange = (e) => { state.sort = e.target.value; update(); };
+  $("#b-date").onchange = (e) => { state.date = e.target.value; $("#b-custom").hidden = state.date !== "custom"; update(); };
+  $("#b-from").onchange = (e) => { state.from = e.target.value; update(); };
+  $("#b-to").onchange = (e) => { state.to = e.target.value; update(); };
   $("#b-csv").onclick = () => {
     const cols = scope();
     const head = ["Title", "Author", "Series", "Length (hours)", "Removed from library",
@@ -599,6 +645,7 @@ async function route() {
   const [name, id] = path.split("/");
   const fn = ROUTES[name] || pageHome;
   const active = { user: "users", item: "none" }[name] ?? name;
+  rangeSel.hidden = name === "books"; // the Books page has its own date filter
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", (a.dataset.route === "home" ? "" : a.dataset.route) === active));
   loading();
   try {
