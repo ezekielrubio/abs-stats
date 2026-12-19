@@ -692,10 +692,12 @@ def api_user(db, uid):
     u["clients"] = rows(db, """SELECT COALESCE(NULLIF(client,''),'Unknown') AS name, SUM(time_listening) AS seconds,
                     COUNT(*) AS sessions FROM sessions WHERE user_id = ? GROUP BY name ORDER BY seconds DESC""", (uid,))
     u["in_progress"] = rows(db, """SELECT p.library_item_id AS item_id, COALESCE(i.title, p.title) AS title,
-                    COALESCE(i.author, p.author) AS author, p.progress, p.last_update FROM progress p
+                    COALESCE(i.author, p.author) AS author, p.progress,
+                    COALESCE((SELECT MAX(COALESCE(s.updated_at, s.started_at)) FROM sessions s
+                     WHERE s.user_id = p.user_id AND s.library_item_id = p.library_item_id), p.last_update) AS last_listened FROM progress p
                     LEFT JOIN library_items i ON i.id = p.library_item_id
                     WHERE p.user_id = ? AND p.is_finished = 0 AND p.progress > 0 AND p.episode_id = ''
-                    ORDER BY p.last_update DESC LIMIT 12""", (uid,))
+                    ORDER BY last_listened DESC LIMIT 12""", (uid,))
     u["finished"] = rows(db, """SELECT p.library_item_id AS item_id, COALESCE(i.title, p.title) AS title,
                     COALESCE(i.author, p.author) AS author, p.finished_at FROM progress p
                     LEFT JOIN library_items i ON i.id = p.library_item_id
@@ -726,11 +728,13 @@ def api_item(db, iid):
     item["stats"] = one(db, """SELECT COALESCE(SUM(time_listening),0) AS seconds, COUNT(*) AS sessions,
                     COUNT(DISTINCT user_id) AS listeners, MIN(started_at) AS first_played, MAX(started_at) AS last_played
                     FROM sessions WHERE library_item_id = ?""", (iid,))
-    item["listeners"] = rows(db, """SELECT p.user_id, p.username, p.progress, p.is_finished, p.finished_at, p.last_update,
+    item["listeners"] = rows(db, """SELECT p.user_id, p.username, p.progress, p.is_finished, p.finished_at,
+                    COALESCE((SELECT MAX(COALESCE(s.updated_at, s.started_at)) FROM sessions s
+                     WHERE s.user_id = p.user_id AND s.library_item_id = p.library_item_id), p.last_update) AS last_listened,
                     (SELECT COALESCE(SUM(time_listening),0) FROM sessions s
                      WHERE s.user_id = p.user_id AND s.library_item_id = p.library_item_id) AS seconds
                     FROM progress p WHERE p.library_item_id = ? AND p.episode_id = ''
-                    ORDER BY p.last_update DESC""", (iid,))
+                    ORDER BY last_listened DESC""", (iid,))
     return item
 
 
@@ -839,8 +843,15 @@ def api_books(db, q):
                         FROM progress p
                         WHERE p.episode_id = '' AND p.library_item_id NOT IN (SELECT id FROM library_items)
                         GROUP BY p.library_item_id""")
-    progress = rows(db, """SELECT user_id, library_item_id AS item_id, progress, is_finished, finished_at, last_update
-                           FROM progress WHERE episode_id = ''""")
+    # last_listened comes from sessions: ABS also bumps a progress row's lastUpdate for things that
+    # aren't listening, such as removing a book from "Continue Listening".
+    progress = rows(db, """SELECT p.user_id, p.library_item_id AS item_id, p.progress, p.is_finished, p.finished_at,
+                                  p.last_update, s.last_listened
+                           FROM progress p
+                           LEFT JOIN (SELECT user_id, library_item_id, MAX(COALESCE(updated_at, started_at)) AS last_listened
+                                      FROM sessions GROUP BY user_id, library_item_id) s
+                             ON s.user_id = p.user_id AND s.library_item_id = p.library_item_id
+                           WHERE p.episode_id = ''""")
     return {"users": users, "items": items, "progress": progress}
 
 
