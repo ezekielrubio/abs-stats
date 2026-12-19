@@ -679,18 +679,22 @@ def marked_finished(db, uid, since=0):
 
 
 def api_users(db, q):
-    users = rows(db, """SELECT u.id, u.username, u.type, u.is_active, u.last_seen, u.created_at,
-        (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id) AS sessions,
-        (SELECT COALESCE(SUM(time_listening),0) FROM sessions s WHERE s.user_id = u.id) AS seconds,
-        (SELECT COUNT(*) FROM progress p WHERE p.user_id = u.id AND p.is_finished = 1) AS finished,
+    # Sessions, time and finished books cover ?days=N (default all time); "last listened" is always the latest.
+    start, days = since({"days": q.get("days", 0)})
+    finished = ("p.is_finished = 1" if days <= 0
+                else "p.is_finished = 1 AND p.finished_at >= :start")
+    users = rows(db, f"""SELECT u.id, u.username, u.type, u.is_active, u.last_seen, u.created_at,
+        (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.started_at >= :start) AS sessions,
+        (SELECT COALESCE(SUM(time_listening),0) FROM sessions s WHERE s.user_id = u.id AND s.started_at >= :start) AS seconds,
+        (SELECT COUNT(*) FROM progress p WHERE p.user_id = u.id AND {finished}) AS finished,
         (SELECT MAX(started_at) FROM sessions s WHERE s.user_id = u.id) AS last_played,
         (SELECT title FROM sessions s WHERE s.user_id = u.id ORDER BY started_at DESC LIMIT 1) AS last_title,
         (SELECT library_item_id FROM sessions s WHERE s.user_id = u.id ORDER BY started_at DESC LIMIT 1) AS last_item,
         (SELECT client FROM sessions s WHERE s.user_id = u.id ORDER BY started_at DESC LIMIT 1) AS last_client
-        FROM users u ORDER BY seconds DESC, u.username""")
+        FROM users u ORDER BY seconds DESC, u.username""", {"start": start})
     for u in users:
         u["listened_seconds"] = u["seconds"]
-        u["marked_seconds"], u["marked_books"] = marked_finished(db, u["id"])
+        u["marked_seconds"], u["marked_books"] = marked_finished(db, u["id"], start)
         u["seconds"] += u["marked_seconds"]
     return sorted(users, key=lambda u: (-u["seconds"], u["username"].lower()))
 
