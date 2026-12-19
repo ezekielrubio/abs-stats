@@ -389,7 +389,7 @@ function statusCell(st, removed) {
 const ALL_FILTERS = [["all", "All books"], ["fin_all", "Finished by everyone"], ["fin_any", "Finished by anyone"],
   ["prog_any", "In progress by anyone"], ["none_all", "Not started by anyone"]];
 const USER_FILTERS = [["all", "All books"], ["fin", "Finished"], ["prog", "In progress"], ["none", "Not started"]];
-const DATE_FILTERS = [["all", "All time"], ["30", "Last 30 days"], ["365", "Past year"], ["custom", "Custom range"]];
+const DATE_FILTERS = [["all", "All time"], ["30", "Last 30 days"], ["this_year", "This year"], ["last_year", "Last year"], ["custom", "Custom range"]];
 
 // A spreadsheet treats cells starting with = + - @ as formulas; book metadata is untrusted, so neutralise them.
 const csvCell = (v) => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
@@ -414,7 +414,11 @@ async function pageBooks(params) {
   // "Not started" has no date, so it isn't affected.
   const dayStart = (v) => { const [y, m, dd] = v.split("-").map(Number); return new Date(y, m - 1, dd).getTime(); };
   const range = () => {
-    if (state.date === "30" || state.date === "365") return [Date.now() - Number(state.date) * 86400000, Infinity];
+    if (state.date === "30") return [Date.now() - 30 * 86400000, Infinity];
+    // Calendar years in the viewer's local time: Jan 1 00:00 up to the next Jan 1.
+    const y = new Date().getFullYear();
+    if (state.date === "this_year") return [new Date(y, 0, 1).getTime(), Infinity];
+    if (state.date === "last_year") return [new Date(y - 1, 0, 1).getTime(), new Date(y, 0, 1).getTime() - 1];
     if (state.date === "custom" && (state.from || state.to)) {
       let [a, b] = [state.from, state.to];
       if (a && b && a > b) [a, b] = [b, a];
@@ -426,7 +430,8 @@ async function pageBooks(params) {
     const r = range();
     if (!r) return "";
     if (state.date === "30") return " in the last 30 days";
-    if (state.date === "365") return " in the past year";
+    if (state.date === "this_year") return ` in ${new Date().getFullYear()}`;
+    if (state.date === "last_year") return ` in ${new Date().getFullYear() - 1}`;
     const f = (ms) => new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
     if (r[0] && r[1] !== Infinity) return ` between ${f(r[0])} and ${f(r[1])}`;
     return r[0] ? ` since ${f(r[0])}` : ` through ${f(r[1])}`;
