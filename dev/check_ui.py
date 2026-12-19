@@ -18,7 +18,9 @@ from playwright.sync_api import sync_playwright
 
 PAGES = [("home", "#/"), ("history", "#/history"), ("graphs", "#/graphs"), ("users", "#/users"),
          ("user-reader2", "#/user/u_reader2"), ("user-reader1", "#/user/u_reader1"), ("book-removed", "#/item/li_rm1"),
-         ("book-marked-finished", "#/item/li_000"), ("libraries", "#/libraries"), ("library", "#/library/lib_audio")]
+         ("book-marked-finished", "#/item/li_000"),
+         ("books", "#/books"), ("books-user-finished", "#/books?user=u_reader1&status=fin&sort=finished"),
+         ("books-none-anyone", "#/books?status=none_all"), ("libraries", "#/libraries"), ("library", "#/library/lib_audio")]
 
 
 def main():

@@ -318,3 +318,9 @@ td.title .s { font-size: .8rem; color: var(--muted); }
 .live-body dl .wide { grid-column: 1 / -1; }
 .live-body dl .wide dd { white-space: normal; }
 .live-body dl .sub { font-size: .8rem; font-weight: 400; }
+
+/* Books report */
+.st { display: inline-block; padding: .05rem .5rem; border-radius: 99px; font-size: .8rem; font-weight: 600; white-space: nowrap; }
+.st.fin { background: color-mix(in srgb, var(--teal) 22%, transparent); color: var(--teal); }
+.st.prog { background: color-mix(in srgb, var(--gold) 20%, transparent); color: var(--gold); }
+table.books td .s { font-size: .8rem; }
