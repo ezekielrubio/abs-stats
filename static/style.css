@@ -327,3 +327,7 @@ table.books td .s { font-size: .8rem; }
 .date-range { display: inline-flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .85rem; }
 .toolbar .date-range input[type="date"] { flex: 0 0 auto; min-width: 0; width: auto; }
 p.small { font-size: .85rem; margin-top: .6rem; }
+/* Date dropdown on Home and Graphs, sitting at the right of the section heading */
+.section-head .range-select { margin-left: auto; align-self: center; }
+.section-head h1 { margin: 0; }
+.range-note { color: var(--muted); font-weight: 400; font-size: .85em; }
