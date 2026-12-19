@@ -340,10 +340,11 @@ async function pageGraphs() {
 
 // ------------------------------------------------------------ users
 async function pageUsers() {
-  const users = await api("/api/users");
+  const users = await api(`/api/users?days=${days()}`);
   view.innerHTML = `
     <section style="margin-top:.5rem">
-      <h1>Users</h1>
+      <div class="section-head"><h1>Users</h1>${rangeSelect("u-range")}</div>
+      <p class="muted">Sessions, total time and finished books ${inRange()}.</p>
       <div class="table-wrap" style="margin-top:1rem"><table>
         <thead><tr><th>User</th><th>Last seen</th><th>Last listened to</th><th>Client</th><th>Sessions</th><th>Total time</th><th>Finished</th></tr></thead>
         <tbody>${users.map((u) => `<tr>
@@ -357,6 +358,7 @@ async function pageUsers() {
       </table></div>
       ${users.some((u) => u.marked_books) ? `<p class="muted small">Total time includes the full length of books marked finished without being listened to in Audiobookshelf.</p>` : ""}
     </section>`;
+  bindRange("u-range", route);
 }
 
 async function pageUser(id) {
