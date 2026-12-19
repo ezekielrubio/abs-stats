@@ -827,8 +827,25 @@ def api_library_recent(db, lib_id):
                        ORDER BY added_at DESC LIMIT 8""", (lib_id,))
 
 
+def api_books(db, q):
+    """Every book with each user's status, for the Books report. Books still in a book library, plus
+    books removed from ABS that someone has progress on (shown with their saved details)."""
+    users = rows(db, "SELECT id, username FROM users ORDER BY username COLLATE NOCASE")
+    items = rows(db, """SELECT i.id, i.title, i.author, i.series, i.duration, i.added_at, 0 AS removed
+                        FROM library_items i LEFT JOIN libraries l ON l.id = i.library_id
+                        WHERE COALESCE(l.media_type, 'book') = 'book'
+                        UNION ALL
+                        SELECT p.library_item_id, MAX(p.title), MAX(p.author), MAX(p.series), MAX(p.duration), NULL, 1
+                        FROM progress p
+                        WHERE p.episode_id = '' AND p.library_item_id NOT IN (SELECT id FROM library_items)
+                        GROUP BY p.library_item_id""")
+    progress = rows(db, """SELECT user_id, library_item_id AS item_id, progress, is_finished, finished_at, last_update
+                           FROM progress WHERE episode_id = ''""")
+    return {"users": users, "items": items, "progress": progress}
+
+
 ROUTES = {"status": api_status, "activity": api_activity, "summary": api_summary, "home": api_home, "history": api_history,
-          "users": api_users, "graphs": api_graphs, "libraries": api_libraries}
+          "users": api_users, "graphs": api_graphs, "libraries": api_libraries, "books": api_books}
 ID_ROUTES = {"user": api_user, "item": api_item, "library": api_library_recent}
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",

@@ -363,7 +363,8 @@ async function pageUser(id) {
       ${shelf(u.in_progress, (i) => ({ id: i.item_id, t: i.title, s: i.author, s2: `${Math.round((i.progress || 0) * 100)}%, ${ago(i.last_update)}`, pct: i.progress }), "No books in progress.")}
     </section>
     <section class="cols">
-      <div><h2>Recently finished</h2>${shelf(u.finished, (i) => ({ id: i.item_id, t: i.title, s: i.author, s2: dateOnly(i.finished_at) }), "No finished books yet.")}</div>
+      <div><h2>Recently finished</h2>${shelf(u.finished, (i) => ({ id: i.item_id, t: i.title, s: i.author, s2: dateOnly(i.finished_at) }), "No finished books yet.")}
+        ${u.finished_count ? `<div class="pager"><a href="#/books?user=${encodeURIComponent(id)}&status=fin&sort=finished">See all ${n(u.finished_count)} finished books</a></div>` : ""}</div>
       <div><h2>Clients</h2>${u.clients.length ? `<div class="table-wrap"><table><tbody>${u.clients.map((c) => `<tr><td>${esc(c.name)}</td><td class="num muted">${n(c.sessions)} sessions</td><td class="num">${dur(c.seconds)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state">No sessions yet.</div>`}</div>
     </section>
     <section>
@@ -371,6 +372,147 @@ async function pageUser(id) {
       ${historyTable(hist.rows, { showUser: false })}
       ${hist.total > 25 ? `<div class="pager"><a href="#/history?user=${esc(id)}">See all ${n(hist.total)} sessions</a></div>` : ""}
     </section>`;
+}
+
+// ------------------------------------------------------------ books report
+// Status of one book for one user, from their progress row (or none).
+function bookStatus(p) {
+  if (p && p.is_finished) return { s: "fin", at: p.finished_at };
+  if (p && (p.progress || 0) > 0) return { s: "prog", pct: p.progress, at: p.last_update };
+  return { s: "none" };
+}
+function statusCell(st, removed) {
+  if (st.s === "fin") return `<span class="st fin">Finished</span><div class="s muted">${esc(dateOnly(st.at))}</div>`;
+  if (st.s === "prog") return `<span class="st prog">${Math.round(st.pct * 100)}%</span><div class="s muted">${esc(ago(st.at))}</div>`;
+  return `<span class="muted">${removed ? "–" : "Not started"}</span>`;
+}
+const ALL_FILTERS = [["all", "All books"], ["fin_all", "Finished by everyone"], ["fin_any", "Finished by anyone"],
+  ["prog_any", "In progress by anyone"], ["none_all", "Not started by anyone"]];
+const USER_FILTERS = [["all", "All books"], ["fin", "Finished"], ["prog", "In progress"], ["none", "Not started"]];
+
+// A spreadsheet treats cells starting with = + - @ as formulas; book metadata is untrusted, so neutralise them.
+const csvCell = (v) => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+
+async function pageBooks(params) {
+  const d = await api("/api/books");
+  const users = d.users;
+  const byItem = new Map();
+  for (const p of d.progress) { if (!byItem.has(p.item_id)) byItem.set(p.item_id, {}); byItem.get(p.item_id)[p.user_id] = p; }
+  const books = d.items.map((b) => {
+    const st = {}; for (const u of users) st[u.id] = bookStatus(byItem.get(b.id)?.[u.id]);
+    return { ...b, st };
+  });
+  const state = {
+    user: users.some((u) => u.id === params.get("user")) ? params.get("user") : "",
+    status: params.get("status") || "all", search: params.get("search") || "", sort: params.get("sort") || "title",
+  };
+
+  const counts = (uid) => {
+    const c = { fin: 0, prog: 0, none: 0 };
+    for (const b of books) { const s = b.st[uid].s; if (s !== "none" || !b.removed) c[s]++; }
+    return c;
+  };
+  const live = books.filter((b) => !b.removed);
+  const finAll = books.filter((b) => users.length && users.every((u) => b.st[u.id].s === "fin")).length;
+  const finAny = books.filter((b) => users.some((u) => b.st[u.id].s === "fin")).length;
+  const noneAll = live.filter((b) => users.every((u) => b.st[u.id].s === "none")).length;
+
+  view.innerHTML = `
+    <section style="margin-top:.5rem">
+      <h1>Books</h1>
+      <p class="muted">Every book in your libraries with each listener's status, plus finished or started books that have since been removed.</p>
+      <div class="windows" style="margin-top:1rem">
+        ${users.map((u) => { const c = counts(u.id); return `<div><b class="num">${n(c.fin)}</b><span>finished by ${esc(u.username)}<br>${n(c.prog)} in progress, ${n(c.none)} not started</span></div>`; }).join("")}
+        ${users.length > 1 ? `<div><b class="num">${n(finAll)}</b><span>finished by everyone<br>${n(finAny)} finished by anyone</span></div>
+        <div><b class="num">${n(noneAll)}</b><span>not started by anyone<br>of ${n(live.length)} books in the library</span></div>` : ""}
+      </div>
+    </section>
+    <section>
+      <div class="toolbar">
+        <input id="b-search" type="search" placeholder="Search title, author or series" value="${esc(state.search)}">
+        <select id="b-user"><option value="">All users</option>${users.map((u) => `<option value="${esc(u.id)}" ${u.id === state.user ? "selected" : ""}>${esc(u.username)}</option>`).join("")}</select>
+        <select id="b-status"></select>
+        <select id="b-sort">
+          ${[["title", "Sort by title"], ["author", "Sort by author"], ["finished", "Recently finished"], ["active", "Recently listened"], ["added", "Recently added"]]
+            .map(([v, l]) => `<option value="${v}" ${v === state.sort ? "selected" : ""}>${l}</option>`).join("")}
+        </select>
+        <button id="b-csv" type="button">Export CSV</button>
+        <span class="info" id="b-info"></span>
+      </div>
+      <div id="b-table"></div>
+    </section>`;
+
+  const scope = () => (state.user ? users.filter((u) => u.id === state.user) : users);
+  const matches = (b) => {
+    const sts = scope().map((u) => b.st[u.id].s);
+    switch (state.status) {
+      case "fin": return sts[0] === "fin";
+      case "prog": return sts[0] === "prog";
+      case "none": return sts[0] === "none" && !b.removed;
+      case "fin_all": return sts.length > 0 && sts.every((s) => s === "fin");
+      case "fin_any": return sts.some((s) => s === "fin");
+      case "prog_any": return sts.some((s) => s === "prog");
+      case "none_all": return !b.removed && sts.every((s) => s === "none");
+      default: return true;
+    }
+  };
+  const latest = (b, kind) => Math.max(0, ...scope().map((u) => { const s = b.st[u.id]; return (kind === "fin" ? s.s === "fin" : s.s !== "none") ? s.at || 0 : 0; }));
+  const visible = () => {
+    const q = state.search.trim().toLowerCase();
+    const list = books.filter((b) => matches(b) && (!q || [b.title, b.author, b.series].some((v) => (v || "").toLowerCase().includes(q))));
+    const byText = (k) => (a, b) => (a[k] || "").localeCompare(b[k] || "", undefined, { sensitivity: "base" }) || (a.title || "").localeCompare(b.title || "");
+    const sorters = { title: byText("title"), author: byText("author"), added: (a, b) => (b.added_at || 0) - (a.added_at || 0),
+      finished: (a, b) => latest(b, "fin") - latest(a, "fin"), active: (a, b) => latest(b, "any") - latest(a, "any") };
+    return list.sort(sorters[state.sort] || sorters.title);
+  };
+
+  const render = () => {
+    const list = visible();
+    const cols = scope();
+    $("#b-info").textContent = `${n(list.length)} of ${n(books.length)} books`;
+    $("#b-table").innerHTML = list.length ? `<div class="table-wrap"><table class="books">
+      <thead><tr><th>Book</th><th>Length</th>${cols.map((u) => `<th>${state.user ? "Status" : esc(u.username)}</th>`).join("")}</tr></thead>
+      <tbody>${list.map((b) => `<tr>
+        <td class="title">${itemLink(b.id, cover(b.id, ""))}<div><div class="t">${itemLink(b.id, esc(b.title || "Unknown title"))}${b.removed ? ` <span class="tag">removed</span>` : ""}</div>
+          <div class="s">${esc(b.author || "")}</div>${b.series ? `<div class="s muted">${esc(b.series)}</div>` : ""}</div></td>
+        <td class="num muted">${b.duration ? dur(b.duration) : ""}</td>
+        ${cols.map((u) => `<td>${statusCell(b.st[u.id], b.removed)}</td>`).join("")}
+      </tr>`).join("")}</tbody></table></div>` : `<div class="empty-state">No books match.</div>`;
+  };
+  const setStatusOptions = () => {
+    const opts = state.user ? USER_FILTERS : ALL_FILTERS;
+    if (!opts.some(([v]) => v === state.status)) state.status = { fin: "fin_any", prog: "prog_any", none: "none_all", fin_any: "fin", fin_all: "fin", prog_any: "prog", none_all: "none" }[state.status] || "all";
+    $("#b-status").innerHTML = opts.map(([v, l]) => `<option value="${v}" ${v === state.status ? "selected" : ""}>${l}</option>`).join("");
+  };
+  // Keep the filters in the address so the view can be bookmarked; replaceState doesn't re-run the router.
+  const remember = () => {
+    const qs = new URLSearchParams(Object.entries(state).filter(([k, v]) => v && !(k === "status" && v === "all") && !(k === "sort" && v === "title")));
+    history.replaceState(null, "", `#/books${qs.toString() ? "?" + qs : ""}`);
+  };
+  const update = () => { remember(); render(); };
+
+  setStatusOptions();
+  let t;
+  $("#b-search").oninput = (e) => { clearTimeout(t); t = setTimeout(() => { state.search = e.target.value; update(); }, 200); };
+  $("#b-user").onchange = (e) => { state.user = e.target.value; setStatusOptions(); update(); };
+  $("#b-status").onchange = (e) => { state.status = e.target.value; update(); };
+  $("#b-sort").onchange = (e) => { state.sort = e.target.value; update(); };
+  $("#b-csv").onclick = () => {
+    const cols = scope();
+    const head = ["Title", "Author", "Series", "Length (hours)", "Removed from library",
+      ...cols.flatMap((u) => [`${u.username} status`, `${u.username} progress %`, `${u.username} finished`, `${u.username} last listened`])];
+    const label = { fin: "Finished", prog: "In progress", none: "Not started" };
+    const lines = visible().map((b) => [b.title, b.author, b.series, b.duration ? (b.duration / 3600).toFixed(1) : "", b.removed ? "yes" : "no",
+      ...cols.flatMap((u) => { const s = b.st[u.id]; return [b.removed && s.s === "none" ? "" : label[s.s], s.s === "prog" ? Math.round(s.pct * 100) : s.s === "fin" ? 100 : "",
+        s.s === "fin" ? new Date(s.at).toISOString().slice(0, 10) : "", s.s !== "none" && s.at ? new Date(s.at).toISOString().slice(0, 10) : ""]; })]);
+    const csv = [head, ...lines].map((r) => r.map(csvCell).join(",")).join("\r\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
+    a.download = `books-${state.user ? users.find((u) => u.id === state.user).username : "all-users"}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  render();
 }
 
 // ------------------------------------------------------------ item
@@ -448,7 +590,7 @@ async function pageLibraries() {
 }
 
 // ------------------------------------------------------------ router + status
-const ROUTES = { "": pageHome, history: pageHistory, graphs: pageGraphs, users: pageUsers, libraries: pageLibraries, user: pageUser, item: pageItem };
+const ROUTES = { "": pageHome, history: pageHistory, graphs: pageGraphs, users: pageUsers, books: pageBooks, libraries: pageLibraries, user: pageUser, item: pageItem };
 
 async function route() {
   destroyCharts();
