@@ -689,8 +689,6 @@ def api_user(db, uid):
         r["label"] = label
         u["windows"].append(r)
     u["finished_count"] = db.execute("SELECT COUNT(*) FROM progress WHERE user_id=? AND is_finished=1", (uid,)).fetchone()[0]
-    u["clients"] = rows(db, """SELECT COALESCE(NULLIF(client,''),'Unknown') AS name, SUM(time_listening) AS seconds,
-                    COUNT(*) AS sessions FROM sessions WHERE user_id = ? GROUP BY name ORDER BY seconds DESC""", (uid,))
     u["in_progress"] = rows(db, """SELECT p.library_item_id AS item_id, COALESCE(i.title, p.title) AS title,
                     COALESCE(i.author, p.author) AS author, p.progress, p.last_update FROM progress p
                     LEFT JOIN library_items i ON i.id = p.library_item_id
