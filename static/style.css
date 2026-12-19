@@ -328,3 +328,4 @@ p.small { font-size: .85rem; margin-top: .6rem; }
 .section-head .range-select { margin-left: auto; align-self: center; }
 .section-head h1 { margin: 0; }
 .range-note { color: var(--muted); font-weight: 400; font-size: .85em; }
+td.num .s { font-size: .8rem; font-weight: 400; }

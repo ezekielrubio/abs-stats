@@ -107,6 +107,9 @@ function destroyCharts() { charts.forEach((c) => c.destroy()); charts = []; }
 function loading() { view.innerHTML = `<div class="loading">Loading…</div>`; }
 function fail(e) { view.innerHTML = `<div class="empty-state">Couldn't load this page: ${esc(e.message)}</div>`; }
 
+// Books marked finished in ABS without any listening there count at their full length.
+const markedText = (count) => `${n(count)} book${count === 1 ? "" : "s"} marked finished`;
+
 // ------------------------------------------------------------ home
 function statCard(title, list, opts) {
   const top = list[0];
@@ -349,9 +352,10 @@ async function pageUsers() {
           <td>${u.last_item ? itemLink(u.last_item, esc(u.last_title)) : `<span class="muted">Nothing yet</span>`}</td>
           <td class="muted">${esc(u.last_client || "")}</td>
           <td class="num">${n(u.sessions)}</td>
-          <td class="num">${dur(u.seconds)}</td>
+          <td class="num">${dur(u.seconds)}${u.marked_books ? `<div class="s muted">incl. ${dur(u.marked_seconds)} from ${markedText(u.marked_books)}</div>` : ""}</td>
           <td class="num">${n(u.finished)}</td></tr>`).join("")}</tbody>
       </table></div>
+      ${users.some((u) => u.marked_books) ? `<p class="muted small">Total time includes the full length of books marked finished without being listened to in Audiobookshelf.</p>` : ""}
     </section>`;
 }
 
@@ -373,7 +377,7 @@ async function pageUser(id) {
           </div>
         </div>
       </div>
-      <div class="windows">${u.windows.map((w) => `<div><b class="num">${dur(w.seconds)}</b><span>${w.label}, ${n(w.sessions)} sessions</span></div>`).join("")}</div>
+      <div class="windows">${u.windows.map((w) => `<div><b class="num">${dur(w.seconds)}</b><span>${w.label}, ${n(w.sessions)} sessions${w.marked_books ? `<br>incl. ${dur(w.marked_seconds)} from ${markedText(w.marked_books)}` : ""}</span></div>`).join("")}</div>
     </section>
     <section>
       <h2>Currently listening</h2>

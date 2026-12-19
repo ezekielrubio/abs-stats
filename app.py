@@ -664,8 +664,22 @@ def api_history(db, q):
     return {"total": total[0], "seconds": total[1], "page": page, "per": per, "rows": add_chapters(db, data)}
 
 
+# Books marked finished in ABS with no listening sessions there (listened in another app). Their full
+# length counts toward the listener's time, dated by finished_at. Books without a finished date are skipped.
+MARKED_FINISHED = """FROM progress p LEFT JOIN library_items i ON i.id = p.library_item_id
+    WHERE p.is_finished = 1 AND p.finished_at IS NOT NULL AND p.episode_id = ''
+      AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = p.user_id AND s.library_item_id = p.library_item_id)"""
+MARKED_LENGTH = "COALESCE(i.duration, p.duration, 0)"
+
+
+def marked_finished(db, uid, since=0):
+    r = one(db, f"""SELECT COALESCE(SUM({MARKED_LENGTH}), 0) AS seconds, COUNT(*) AS books
+                    {MARKED_FINISHED} AND p.user_id = ? AND p.finished_at >= ?""", (uid, since))
+    return r["seconds"], r["books"]
+
+
 def api_users(db, q):
-    return rows(db, """SELECT u.id, u.username, u.type, u.is_active, u.last_seen, u.created_at,
+    users = rows(db, """SELECT u.id, u.username, u.type, u.is_active, u.last_seen, u.created_at,
         (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id) AS sessions,
         (SELECT COALESCE(SUM(time_listening),0) FROM sessions s WHERE s.user_id = u.id) AS seconds,
         (SELECT COUNT(*) FROM progress p WHERE p.user_id = u.id AND p.is_finished = 1) AS finished,
@@ -674,6 +688,11 @@ def api_users(db, q):
         (SELECT library_item_id FROM sessions s WHERE s.user_id = u.id ORDER BY started_at DESC LIMIT 1) AS last_item,
         (SELECT client FROM sessions s WHERE s.user_id = u.id ORDER BY started_at DESC LIMIT 1) AS last_client
         FROM users u ORDER BY seconds DESC, u.username""")
+    for u in users:
+        u["listened_seconds"] = u["seconds"]
+        u["marked_seconds"], u["marked_books"] = marked_finished(db, u["id"])
+        u["seconds"] += u["marked_seconds"]
+    return sorted(users, key=lambda u: (-u["seconds"], u["username"].lower()))
 
 
 def api_user(db, uid):
@@ -687,6 +706,9 @@ def api_user(db, uid):
                        COUNT(DISTINCT library_item_id) AS titles FROM sessions WHERE user_id = ? AND started_at >= ?""",
                 (uid, n - days * 86400000 if days else 0))
         r["label"] = label
+        r["listened_seconds"] = r["seconds"]
+        r["marked_seconds"], r["marked_books"] = marked_finished(db, uid, n - days * 86400000 if days else 0)
+        r["seconds"] += r["marked_seconds"]
         u["windows"].append(r)
     u["finished_count"] = db.execute("SELECT COUNT(*) FROM progress WHERE user_id=? AND is_finished=1", (uid,)).fetchone()[0]
     u["in_progress"] = rows(db, """SELECT p.library_item_id AS item_id, COALESCE(i.title, p.title) AS title,

@@ -140,6 +140,13 @@ def build(xss, remove=()):
     progress["u_reader1"].append({"libraryItemId": "li_000", "episodeId": None, "progress": 1, "isFinished": True,
                              "startedAt": ms(now - timedelta(days=180)), "finishedAt": ms(now - timedelta(days=180)),
                              "lastUpdate": ms(now - timedelta(days=180))})
+    # Marked finished 10 days ago without listening in ABS (counts toward listening time), and one
+    # marked finished with no finish date (skipped).
+    progress["u_reader2"].append({"libraryItemId": "li_008", "episodeId": None, "progress": 1, "isFinished": True,
+                             "startedAt": ms(now - timedelta(days=10)), "finishedAt": ms(now - timedelta(days=10)),
+                             "lastUpdate": ms(now - timedelta(days=10))})
+    progress["u_reader2"].append({"libraryItemId": "li_001", "episodeId": None, "progress": 1, "isFinished": True,
+                             "startedAt": None, "finishedAt": None, "lastUpdate": ms(now - timedelta(days=5))})
 
     sessions.sort(key=lambda s: s["updatedAt"], reverse=True)
     cbook, cpos = users["u_reader2"]["current"]
