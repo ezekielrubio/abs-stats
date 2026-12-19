@@ -360,7 +360,7 @@ async function pageUser(id) {
     </section>
     <section>
       <h2>Currently listening</h2>
-      ${shelf(u.in_progress, (i) => ({ id: i.item_id, t: i.title, s: i.author, s2: `${Math.round((i.progress || 0) * 100)}%, ${ago(i.last_update)}`, pct: i.progress }), "No books in progress.")}
+      ${shelf(u.in_progress, (i) => ({ id: i.item_id, t: i.title, s: i.author, s2: `${Math.round((i.progress || 0) * 100)}%, ${ago(i.last_listened)}`, pct: i.progress }), "No books in progress.")}
     </section>
     <section class="cols">
       <div><h2>Recently finished</h2>${shelf(u.finished, (i) => ({ id: i.item_id, t: i.title, s: i.author, s2: dateOnly(i.finished_at) }), "No finished books yet.")}
@@ -378,7 +378,8 @@ async function pageUser(id) {
 // Status of one book for one user, from their progress row (or none).
 function bookStatus(p) {
   if (p && p.is_finished) return { s: "fin", at: p.finished_at };
-  if (p && (p.progress || 0) > 0) return { s: "prog", pct: p.progress, at: p.last_update };
+  // Last listening session; progress last_update only when there are no sessions (listened elsewhere).
+  if (p && (p.progress || 0) > 0) return { s: "prog", pct: p.progress, at: p.last_listened || p.last_update };
   return { s: "none" };
 }
 function statusCell(st, removed) {
@@ -603,12 +604,12 @@ async function pageItem(id) {
     <section>
       <h2>Listeners</h2>
       ${it.listeners.length ? `<div class="table-wrap"><table>
-        <thead><tr><th>User</th><th>Progress</th><th>Time listened</th><th>Last update</th></tr></thead>
+        <thead><tr><th>User</th><th>Progress</th><th>Time listened</th><th>Last listened</th></tr></thead>
         <tbody>${it.listeners.map((l) => `<tr>
           <td>${userLink(l.user_id, l.username)}</td>
           <td><div class="prog-cell"><div class="progress"><i style="left:0;width:${(l.is_finished ? 1 : l.progress || 0) * 100}%"></i></div><span class="num">${l.is_finished ? `Finished ${dateOnly(l.finished_at)}` : `${Math.round((l.progress || 0) * 100)}%`}</span></div></td>
           <td class="num">${dur(l.seconds)}</td>
-          <td class="muted">${ago(l.last_update)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state">Nobody has started this yet.</div>`}
+          <td class="muted">${ago(l.last_listened)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state">Nobody has started this yet.</div>`}
     </section>
     <section>
       <h2>History</h2>

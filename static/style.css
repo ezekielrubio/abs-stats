@@ -324,6 +324,7 @@ td.title .s { font-size: .8rem; color: var(--muted); }
 .st.fin { background: color-mix(in srgb, var(--teal) 22%, transparent); color: var(--teal); }
 .st.prog { background: color-mix(in srgb, var(--gold) 20%, transparent); color: var(--gold); }
 table.books td .s { font-size: .8rem; }
+.date-range[hidden] { display: none; }
 .date-range { display: inline-flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .85rem; }
 .toolbar .date-range input[type="date"] { flex: 0 0 auto; min-width: 0; width: auto; }
 p.small { font-size: .85rem; margin-top: .6rem; }

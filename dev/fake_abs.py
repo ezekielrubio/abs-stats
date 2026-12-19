@@ -131,6 +131,11 @@ def build(xss, remove=()):
                                   "lastUpdate": sessions[-1]["updatedAt"]})
         u["current"] = (book, pos)
 
+    # Removed from "Continue Listening" just now: ABS bumps lastUpdate without any listening.
+    for pr in progress["u_reader1"]:
+        if not pr["isFinished"]:
+            pr.update(lastUpdate=ms(now), hideFromContinueListening=True)
+
     # Marked finished in ABS without listening there (e.g. listened on Audible): progress, no sessions.
     progress["u_reader1"].append({"libraryItemId": "li_000", "episodeId": None, "progress": 1, "isFinished": True,
                              "startedAt": ms(now - timedelta(days=180)), "finishedAt": ms(now - timedelta(days=180)),
