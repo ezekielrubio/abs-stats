@@ -51,7 +51,8 @@ def main():
             page.on("response", lambda r: bad_responses.append((r.status, urlparse(r.url).path)) if r.status >= 400 else None)
             page.goto(args.url + "/#/")
             page.wait_for_timeout(1000)
-            page.select_option("#range", "0")  # all time
+            page.select_option("#home-range", "0")  # all time (shared by Home, History and Graphs)
+            page.wait_for_timeout(1000)
             for name, frag in PAGES:
                 errors.clear()
                 bad_responses.clear()

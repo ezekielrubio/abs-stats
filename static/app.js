@@ -1,22 +1,34 @@
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
 const view = $("#view");
-const rangeSel = $("#range");
 let PALETTE = [];
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const METHODS = { 0: "Direct play", 1: "Direct stream", 2: "Transcode", 3: "Local" };
 const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 let charts = [];
 
-try { const r = localStorage.getItem("abs-range"); if (r !== null) rangeSel.value = r; } catch (e) {}
+// Date range shared by Home, History and Graphs (the Books page has its own filter). Remembered per browser.
+const RANGES = [["1", "Last 24 hours"], ["2", "Last 48 hours"], ["7", "Last 7 days"], ["30", "Last 30 days"],
+  ["90", "Last 90 days"], ["365", "Last 365 days"], ["0", "All time"]];
+let range = "30";
+try { const r = localStorage.getItem("abs-range"); if (RANGES.some(([v]) => v === r)) range = r; } catch (e) {}
 
 // ------------------------------------------------------------ helpers
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 // Hide covers that fail to load. Done here instead of an inline onerror attribute, which the
 // Content-Security-Policy blocks. Image error events don't bubble, so listen in the capture phase.
 document.addEventListener("error", (e) => { if (e.target instanceof HTMLImageElement && e.target.hasAttribute("data-cover")) e.target.remove(); }, true);
-const days = () => rangeSel.value;
-const rangeLabel = () => rangeSel.options[rangeSel.selectedIndex].text.toLowerCase();
+const days = () => range;
+const rangeLabel = () => RANGES.find(([v]) => v === range)[1].toLowerCase();
+const rangeSuffix = () => (range === "0" ? "all time" : rangeLabel()); // reads well after "·"
+const inRange = () => (range === "0" ? "across all time" : `in the ${rangeLabel()}`);
+// The date dropdown a page shows next to its other filters.
+function rangeSelect(id) {
+  return `<select id="${id}" class="range-select" aria-label="Date range">${RANGES.map(([v, l]) => `<option value="${v}" ${v === range ? "selected" : ""}>${l}</option>`).join("")}</select>`;
+}
+function bindRange(id, onChange) {
+  $("#" + id).onchange = (e) => { range = e.target.value; try { localStorage.setItem("abs-range", range); } catch (err) {} onChange(); };
+}
 
 async function api(path) {
   const r = await fetch(path);
@@ -104,7 +116,7 @@ function statCard(title, list, opts) {
     ? `<div class="poster">${itemLink(opts.link ? null : coverId, opts.posterHtml ? opts.posterHtml(top) : cover(coverId, opts.name(top)))}</div>` : "";
   const items = list.length
     ? list.map((r, i) => `<li><span class="rank">${i + 1}</span><span class="name">${opts.href ? `<a href="${opts.href(r)}">${esc(opts.name(r))}</a>` : esc(opts.name(r))}</span><span class="val num">${opts.val(r)}</span></li>`).join("")
-    : `<li class="empty">Nothing in ${rangeLabel()}.</li>`;
+    : `<li class="empty">Nothing ${inRange()}.</li>`;
   return `<div class="stat-card">${bg}<div class="inner">${poster}<div style="flex:1;min-width:0"><h3>${title}</h3><ol>${items}</ol></div></div></div>`;
 }
 
@@ -150,6 +162,7 @@ async function pageHome() {
   view.innerHTML = `
     <section id="activity" style="margin-top:.5rem">${activitySection(act)}</section>
     <section>
+      <div class="section-head"><h2>Overview <span class="range-note">· ${esc(rangeSuffix())}</span></h2>${rangeSelect("home-range")}</div>
       <div class="summary">
         <div><b class="num">${fmtHours(sum.seconds)}</b><span>hours listened</span></div>
         <div><b class="num">${n(sum.sessions)}</b><span>sessions</span></div>
@@ -160,7 +173,7 @@ async function pageHome() {
       </div>
     </section>
     <section>
-      <h2>Listening statistics</h2>
+      <h2>Listening statistics <span class="range-note">· ${esc(rangeSuffix())}</span></h2>
       <div class="stat-grid">
         ${statCard("Most listened", h.top_titles, titleOpts((r) => dur(r.seconds)))}
         ${statCard("Most popular", h.popular, titleOpts((r) => `${r.listeners} listener${r.listeners > 1 ? "s" : ""}`))}
@@ -192,6 +205,7 @@ async function pageHome() {
       <h2>Recently finished</h2>
       ${shelf(h.recently_finished, (i) => ({ id: i.item_id, t: i.title, s: i.username, s2: ago(i.finished_at) }), "No finished books yet.")}
     </section>`;
+  bindRange("home-range", route);
 }
 
 function shelf(list, map, emptyText = "Nothing here yet.") {
@@ -234,7 +248,8 @@ async function pageHistory(params) {
       <div class="toolbar" style="margin-top:1rem">
         <input id="h-search" type="search" placeholder="Search title, author, user or client" value="${esc(state.search)}">
         <select id="h-user"><option value="">All users</option>${users.map((u) => `<option value="${esc(u.id)}" ${u.id === state.user ? "selected" : ""}>${esc(u.username)}</option>`).join("")}</select>
-        <select id="h-per">${[25, 50, 100, 250].map((p) => `<option ${p === 50 ? "selected" : ""}>${p}</option>`).join("")}</select>
+        ${rangeSelect("h-range")}
+        <select id="h-per" aria-label="Rows per page">${[25, 50, 100, 250].map((p) => `<option ${p === 50 ? "selected" : ""}>${p}</option>`).join("")}</select>
         <span class="info" id="h-info"></span>
       </div>
       <div id="h-table"></div>
@@ -244,7 +259,7 @@ async function pageHistory(params) {
     const qs = new URLSearchParams({ days: days(), page: state.page, per: state.per, search: state.search, user: state.user });
     const d = await api(`/api/history?${qs}`);
     $("#h-table").innerHTML = historyTable(d.rows);
-    $("#h-info").textContent = `${n(d.total)} sessions, ${dur(d.seconds)} in ${rangeLabel()}`;
+    $("#h-info").textContent = `${n(d.total)} sessions, ${dur(d.seconds)} ${inRange()}`;
     const pages = Math.max(1, Math.ceil(d.total / d.per));
     $("#h-pager").innerHTML = `<button id="h-prev" ${state.page <= 1 ? "disabled" : ""}>Previous</button><span>Page ${state.page} of ${pages}</span><button id="h-next" ${state.page >= pages ? "disabled" : ""}>Next</button>`;
     $("#h-prev").onclick = () => { state.page--; load(); };
@@ -253,6 +268,7 @@ async function pageHistory(params) {
   let t;
   $("#h-search").oninput = (e) => { clearTimeout(t); t = setTimeout(() => { state.search = e.target.value; state.page = 1; load(); }, 300); };
   $("#h-user").onchange = (e) => { state.user = e.target.value; state.page = 1; load(); };
+  bindRange("h-range", () => { state.page = 1; load(); });
   $("#h-per").onchange = (e) => { state.per = +e.target.value; state.page = 1; load(); };
   await load();
 }
@@ -295,8 +311,8 @@ async function pageGraphs() {
   const box = (id, title, wide) => `<div class="chart ${wide ? "wide" : ""}"><h3>${title}</h3><div class="box"><canvas id="${id}"></canvas></div></div>`;
   view.innerHTML = `
     <section style="margin-top:.5rem">
-      <h1>Graphs</h1>
-      <p class="muted">Hours listened in ${rangeLabel()}, unless noted.</p>
+      <div class="section-head"><h1>Graphs</h1>${rangeSelect("g-range")}</div>
+      <p class="muted">Hours listened ${inRange()}, unless noted.</p>
       <div class="charts">
         ${box("g-time", { month: "Hours by month", day: "Hours by day", hour: "Hours by hour" }[g.bucket], true)}
         ${box("g-dow", "By day of week")}
@@ -316,6 +332,7 @@ async function pageGraphs() {
   charts.push(simpleBar($("#g-genres"), g.genres.map((r) => r.name), g.genres.map((r) => r.seconds), true));
   charts.push(donut($("#g-methods"), g.methods, (r) => METHODS[r.name] ?? "Unknown"));
   charts.push(stackedBar($("#g-months"), g.months, monthLabel));
+  bindRange("g-range", route);
 }
 
 // ------------------------------------------------------------ users
@@ -651,7 +668,6 @@ async function route() {
   const [name, id] = path.split("/");
   const fn = ROUTES[name] || pageHome;
   const active = { user: "users", item: "none" }[name] ?? name;
-  rangeSel.hidden = name === "books"; // the Books page has its own date filter
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", (a.dataset.route === "home" ? "" : a.dataset.route) === active));
   loading();
   try {
@@ -744,7 +760,6 @@ $("#interval").onchange = async (e) => {
   if (location.hash.replace(/^#\/?/, "") === "") route();
 };
 
-rangeSel.onchange = () => { try { localStorage.setItem("abs-range", rangeSel.value); } catch (e) {} route(); };
 window.addEventListener("hashchange", route);
 setInterval(refreshStatus, 20000);
 refreshStatus();
