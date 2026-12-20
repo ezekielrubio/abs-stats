@@ -13,4 +13,4 @@ services:
     ports:
       - 8484:8484
     volumes:
-      - ./data:/data             # SQLite database and cover cache
+      - ./data:/data             # SQLite database, cover cache and backups (data/backups)
