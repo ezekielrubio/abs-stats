@@ -21,7 +21,7 @@ PAGES = [("home", "#/"), ("history", "#/history"), ("graphs", "#/graphs"), ("use
          ("book-marked-finished", "#/item/li_000"),
          ("books", "#/books"), ("books-user-finished", "#/books?user=u_reader1&status=fin&sort=finished"),
          ("books-none-anyone", "#/books?status=none_all"), ("books-date-30", "#/books?date=30"), ("books-this-year", "#/books?date=this_year"), ("books-last-year", "#/books?date=last_year"),
-         ("books-date-custom", "#/books?date=custom&from=2026-01-01&to=2026-12-31"), ("libraries", "#/libraries"), ("library", "#/library/lib_audio")]
+         ("books-date-custom", "#/books?date=custom&from=2026-01-01&to=2026-12-31"), ("libraries", "#/libraries"), ("backups", "#/backups"), ("library", "#/library/lib_audio")]
 
 
 def main():
