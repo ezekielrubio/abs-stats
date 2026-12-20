@@ -69,6 +69,11 @@ jobs:
           check "202 same-origin JSON POST"  -X POST -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:8484' --data '{}' http://127.0.0.1:8484/api/sync
           curl -fsS -D - -o /dev/null http://127.0.0.1:8484/ | grep -qi "^content-security-policy: default-src 'self'"
           curl -fsS -D - -o /dev/null http://127.0.0.1:8484/static/figtree-latin-400-normal.woff2 | grep -qi '^content-type: font/woff2'
+          check "403 cross-site backup"      -X POST -H 'Content-Type: application/json' -H 'Origin: https://evil.example' --data '{}' http://127.0.0.1:8484/api/backups
+          name=$(curl -fsS -X POST -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:8484' --data '{}' http://127.0.0.1:8484/api/backups \
+            | python3 -c "import json,sys; b=json.load(sys.stdin); assert b['integrity'] == 'ok', b; print(b['name'])")
+          echo "backup: $name"
+          check "200 backup download"        "http://127.0.0.1:8484/backup/$name"
           docker rm -f abs-stats-test
 
       - name: Vulnerability scan (fail on fixable HIGH/CRITICAL)

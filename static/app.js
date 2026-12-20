@@ -654,6 +654,66 @@ async function pageItem(id) {
 }
 
 // ------------------------------------------------------------ libraries
+// ------------------------------------------------------------ backups
+async function postJson(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+async function pageBackups() {
+  const d = await api("/api/backups");
+  const s = d.settings;
+  view.innerHTML = `
+    <section style="margin-top:.5rem">
+      <div class="section-head"><h1>Backups</h1><button id="bk-now" type="button">Back up now</button></div>
+      <p class="muted">Consistent copies of the abs-stats database, safe to make while syncing. They're stored next to it in a
+        <code>backups</code> folder, so a file backup of the data folder always includes a copy that restores cleanly.</p>
+      ${d.last_error ? `<div class="empty-state" style="color:var(--danger)">Last scheduled backup failed: ${esc(d.last_error)}</div>` : ""}
+      <div class="windows" style="margin-top:1rem">
+        <div><b class="num">${n(d.backups.length)}</b><span>backups kept<br>${d.backups[0] ? `newest ${esc(when(d.backups[0].created))}` : "none yet"}</span></div>
+        <div><b class="num">${s.enabled ? esc(s.time) : "Off"}</b><span>daily schedule<br>${d.next ? `next ${esc(when(d.next))}` : "scheduled backups are off"}</span></div>
+        <div><b class="num">${n(s.keep)}</b><span>copies kept<br>older ones are deleted automatically</span></div>
+      </div>
+    </section>
+    <section>
+      <h2>Schedule</h2>
+      <div class="toolbar">
+        <label class="check"><input id="bk-enabled" type="checkbox" ${s.enabled ? "checked" : ""}> Daily backup at</label>
+        <input id="bk-time" type="time" value="${esc(s.time)}" aria-label="Backup time">
+        <label>Keep <select id="bk-keep" aria-label="Copies to keep">${[3, 5, 7, 14, 30, 60].concat([s.keep]).filter((v, i, a) => a.indexOf(v) === i).sort((a, b) => a - b)
+          .map((v) => `<option value="${v}" ${v === s.keep ? "selected" : ""}>${v}</option>`).join("")}</select> copies</label>
+        <button id="bk-save" type="button">Save</button>
+        <span class="info" id="bk-msg"></span>
+      </div>
+      <p class="muted small">Times use the server's time zone. Restoring is done on the server: stop abs-stats, replace <code>abs-stats.db</code> with a backup copy
+        (and delete <code>abs-stats.db-wal</code> and <code>abs-stats.db-shm</code>), then start it again.</p>
+    </section>
+    <section>
+      <h2>Saved backups</h2>
+      ${d.backups.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Created</th><th>Type</th><th>Size</th><th>Check</th><th></th></tr></thead>
+        <tbody>${d.backups.map((b) => `<tr>
+          <td>${esc(when(b.created))}</td>
+          <td class="muted">${esc(b.kind === "manual" ? "Manual" : b.kind === "scheduled" ? "Scheduled" : "")}</td>
+          <td class="num">${bytes(b.size)}</td>
+          <td>${b.integrity === "ok" ? `<span class="st fin">OK</span>` : b.integrity ? `<span class="st prog">${esc(b.integrity)}</span>` : `<span class="muted">–</span>`}</td>
+          <td><a href="/backup/${encodeURIComponent(b.name)}" download>Download</a></td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty-state">No backups yet. Use "Back up now" or wait for the daily schedule.</div>`}
+    </section>`;
+  $("#bk-now").onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = "Backing up…";
+    try { await postJson("/api/backups"); route(); } catch (err) { e.target.disabled = false; e.target.textContent = "Back up now"; alertMsg(err.message); }
+  };
+  const alertMsg = (m) => { $("#bk-msg").textContent = m; };
+  $("#bk-save").onclick = async () => {
+    try {
+      await postJson("/api/backup-settings", { enabled: $("#bk-enabled").checked, time: $("#bk-time").value, keep: +$("#bk-keep").value });
+      route();
+    } catch (err) { alertMsg(err.message); }
+  };
+}
+
 async function pageLibraries() {
   const libs = await api("/api/libraries");
   const recents = await Promise.all(libs.map((l) => api(`/api/library/${l.id}`)));
@@ -678,7 +738,7 @@ async function pageLibraries() {
 }
 
 // ------------------------------------------------------------ router + status
-const ROUTES = { "": pageHome, history: pageHistory, graphs: pageGraphs, users: pageUsers, books: pageBooks, libraries: pageLibraries, user: pageUser, item: pageItem };
+const ROUTES = { "": pageHome, history: pageHistory, graphs: pageGraphs, users: pageUsers, books: pageBooks, libraries: pageLibraries, backups: pageBackups, user: pageUser, item: pageItem };
 
 async function route() {
   destroyCharts();

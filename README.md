@@ -12,6 +12,7 @@ A Tautulli-style stats dashboard for [Audiobookshelf](https://www.audiobookshelf
 - **Graphs:** listening by hour, day or month (stacked by user), day of week, hour of day, client, device, genre and play method
 - **Users and titles:** per-user and per-book pages with progress, totals and history
 - **Libraries:** item counts, runtime, size and listening per library
+- **Backups:** daily consistent copies of the database (time and number kept are set on the Backups page), a Back up now button, and downloads. See [Backups](#backups)
 - **Themes:** several light and dark themes, plus holiday themes that can switch on automatically
 - **Notifications (optional):** Discord or ntfy messages when someone finishes a book or new items are added
 
@@ -59,7 +60,7 @@ History is stored locally, so it survives Audiobookshelf cleanups and migrations
 
 - The web UI has **no login**. Keep it on your LAN or put it behind a reverse proxy with authentication.
 - Set `ALLOWED_HOSTS` to the address you open the dashboard at, so web pages on other sites can't read it through your browser.
-- State-changing requests (Sync now, sync interval) are accepted only from the app's own pages: JSON body, same origin.
+- State-changing requests (Sync now, sync interval, Back up now, backup settings) are accepted only from the app's own pages: JSON body, same origin.
 - Pages are served with a strict Content-Security-Policy, and fonts are bundled, so the browser loads nothing from other sites.
 - The container runs as an unprivileged user (uid 1000) by default.
 - The API token gives admin access to Audiobookshelf. It lives only in `.env`, which is git-ignored. Never commit it.
@@ -70,6 +71,14 @@ History is stored locally, so it survives Audiobookshelf cleanups and migrations
 - **Activity** shows anyone Audiobookshelf heard from in the last `ACTIVE_WINDOW` seconds (default 5 minutes, plus a minute for sync lag). Cards drop off on their own once someone stops. Open sessions that are still being updated are marked "Listening now". It is not a live position tracker.
 - **Chapters** are fetched once per listened book (up to 40 books per sync, so the first backfill is spread out) and refreshed when the book's metadata changes.
 - Covers are fetched from Audiobookshelf and cached in `data/covers`.
+
+## Backups
+
+abs-stats keeps history that Audiobookshelf may no longer have, so back it up. The Backups page makes a copy of the database every day (02:30 server time by default) with SQLite's online backup API, checks it with `PRAGMA integrity_check`, and keeps the newest 7 (configurable). Copies are written to `data/backups/` and are safe to make while a sync is running.
+
+If you back up the `data` folder with a file-level tool (restic, rsync, a NAS snapshot), restore from a file in `data/backups/` rather than from the live `abs-stats.db`, which can be caught mid-write.
+
+To restore: stop the container, replace `data/abs-stats.db` with the backup copy, delete `data/abs-stats.db-wal` and `data/abs-stats.db-shm` if present, and start it again. There's deliberately no restore button: the web UI has no login.
 
 ## License
 

@@ -46,6 +46,10 @@ UA = "abs-stats/1.2"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 COVER_DIR = os.path.join(os.path.dirname(DB_PATH), "covers")
+BACKUP_DIR = os.path.join(os.path.dirname(DB_PATH), "backups")
+BACKUP_NAME = re.compile(r"^abs-stats-\d{8}-\d{6}\.db$")
+BACKUP_DEFAULTS = {"backup_enabled": "1", "backup_time": "02:30", "backup_keep": "7"}
+BACKUP_LOCK = threading.Lock()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("abs-stats")
@@ -518,6 +522,131 @@ def poll_loop():
         SYNC_NOW.clear()
 
 
+# ---------------------------------------------------------------- backups
+# Consistent copies of the database in BACKUP_DIR, made with SQLite's online backup API (safe while syncs run).
+# File backups such as restic then pick up a copy that always restores, instead of a live file caught mid-write.
+# Backup files are pruned to the newest N; the database's own history is never touched.
+
+def backup_settings(db):
+    v = {k: get_state(db, k, d) for k, d in BACKUP_DEFAULTS.items()}
+    return {"enabled": v["backup_enabled"] == "1", "time": v["backup_time"], "keep": int(v["backup_keep"])}
+
+
+def list_backups():
+    out = []
+    if not os.path.isdir(BACKUP_DIR):
+        return out
+    for name in os.listdir(BACKUP_DIR):
+        if not BACKUP_NAME.match(name):
+            continue
+        path = os.path.join(BACKUP_DIR, name)
+        meta = {}
+        try:
+            with open(path + ".json") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            pass
+        out.append({"name": name, "size": os.path.getsize(path), "created": meta.get("created") or int(os.path.getmtime(path) * 1000),
+                    "integrity": meta.get("integrity"), "kind": meta.get("kind"), "seconds": meta.get("seconds")})
+    return sorted(out, key=lambda b: b["name"], reverse=True)
+
+
+def make_backup(kind):
+    """Write a consistent copy of the database, check it, then prune old copies. Returns the new backup's details."""
+    with BACKUP_LOCK:
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        started = time.time()
+        name = time.strftime("abs-stats-%Y%m%d-%H%M%S.db", time.localtime(started))
+        path = os.path.join(BACKUP_DIR, name)
+        tmp = path + ".tmp"
+        src = sqlite3.connect(DB_PATH, timeout=30)
+        try:
+            dst = sqlite3.connect(tmp)
+            try:
+                src.backup(dst)
+                integrity = dst.execute("PRAGMA integrity_check").fetchone()[0]
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        os.replace(tmp, path)
+        meta = {"created": int(started * 1000), "integrity": integrity, "kind": kind, "seconds": round(time.time() - started, 2)}
+        with open(path + ".json", "w") as f:
+            json.dump(meta, f)
+        db = connect()
+        try:
+            keep = backup_settings(db)["keep"]
+            set_state(db, "backup_last_error", "")
+            db.commit()
+        finally:
+            db.close()
+        for old in list_backups()[keep:]:
+            for fp in (os.path.join(BACKUP_DIR, old["name"]), os.path.join(BACKUP_DIR, old["name"]) + ".json"):
+                try:
+                    os.remove(fp)
+                except FileNotFoundError:
+                    pass
+        log.info("backup %s written (%s, integrity %s)", name, kind, integrity)
+        return {"name": name, "size": os.path.getsize(path), **meta}
+
+
+def next_backup_at(settings, last_day):
+    """Local time of the next scheduled backup, as epoch ms (None if scheduled backups are off)."""
+    if not settings["enabled"]:
+        return None
+    h, m = map(int, settings["time"].split(":"))
+    now = datetime.now()
+    run = now.replace(hour=h, minute=m, second=0, microsecond=0)
+    if last_day == now.strftime("%Y-%m-%d"):
+        run += timedelta(days=1)
+    elif run <= now:
+        return int(now.timestamp() * 1000)  # due now; the loop picks it up within a minute
+    return int(run.timestamp() * 1000)
+
+
+def backup_loop():
+    """Once a minute, make the day's scheduled backup if its time has passed and it hasn't run today."""
+    while True:
+        try:
+            db = connect()
+            try:
+                settings = backup_settings(db)
+                last_day = get_state(db, "backup_last_day", "")
+            finally:
+                db.close()
+            if settings["enabled"]:
+                h, m = map(int, settings["time"].split(":"))
+                now = datetime.now()
+                today = now.strftime("%Y-%m-%d")
+                if last_day != today and (now.hour, now.minute) >= (h, m):
+                    try:
+                        make_backup("scheduled")
+                    except Exception as e:
+                        log.exception("scheduled backup failed")
+                        db = connect()
+                        try:
+                            set_state(db, "backup_last_error", f"{type(e).__name__}: {e}")
+                            db.commit()
+                        finally:
+                            db.close()
+                    db = connect()
+                    try:
+                        set_state(db, "backup_last_day", today)  # one attempt per day, even if it failed
+                        db.commit()
+                    finally:
+                        db.close()
+        except Exception:
+            log.exception("backup scheduler error")
+        time.sleep(60)
+
+
+def api_backups(db, q):
+    settings = backup_settings(db)
+    return {"settings": settings, "backups": list_backups(),
+            "next": next_backup_at(settings, get_state(db, "backup_last_day", "")),
+            "last_error": get_state(db, "backup_last_error", "") or None}
+
+
 # ---------------------------------------------------------------- web API
 
 class NotFound(Exception):
@@ -880,7 +1009,8 @@ def api_books(db, q):
 
 
 ROUTES = {"status": api_status, "activity": api_activity, "summary": api_summary, "home": api_home, "history": api_history,
-          "users": api_users, "graphs": api_graphs, "libraries": api_libraries, "books": api_books}
+          "users": api_users, "graphs": api_graphs, "libraries": api_libraries, "books": api_books,
+          "backups": api_backups}
 ID_ROUTES = {"user": api_user, "item": api_item, "library": api_library_recent}
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -988,6 +1118,40 @@ class Handler(BaseHTTPRequestHandler):
             log.info("sync interval set to %ds", interval)
             SYNC_NOW.set()  # wake the loop so the new schedule starts now
             return self.send_json({"ok": True, "interval": interval})
+        if self.path == "/api/backups":
+            try:
+                return self.send_json(make_backup("manual"), 201)
+            except Exception as e:
+                log.exception("manual backup failed")
+                return self.send_json({"error": f"backup failed: {type(e).__name__}"}, 500)
+        if self.path == "/api/backup-settings":
+            try:
+                body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 4096)) or b"{}")
+                enabled = bool(body.get("enabled"))
+                at = str(body.get("time", ""))
+                keep = int(body.get("keep"))
+            except (ValueError, TypeError):
+                return self.send_json({"error": "invalid settings"}, 400)
+            if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
+                return self.send_json({"error": "time must be HH:MM (24-hour)"}, 400)
+            if not 1 <= keep <= 60:
+                return self.send_json({"error": "keep must be between 1 and 60"}, 400)
+            db = connect()
+            try:
+                old = backup_settings(db)
+                set_state(db, "backup_enabled", "1" if enabled else "0")
+                set_state(db, "backup_time", at)
+                set_state(db, "backup_keep", keep)
+                if at != old["time"]:
+                    # A new time applies from its next occurrence: later today if it hasn't passed, otherwise tomorrow.
+                    now = datetime.now()
+                    passed = (now.hour, now.minute) >= tuple(map(int, at.split(":")))
+                    set_state(db, "backup_last_day", now.strftime("%Y-%m-%d") if passed else "")
+                db.commit()
+            finally:
+                db.close()
+            log.info("backup settings: enabled=%s time=%s keep=%d", enabled, at, keep)
+            return self.send_json({"ok": True})
         self.send_json({"error": "not found"}, 404)
 
     def do_GET(self):
@@ -1012,6 +1176,22 @@ class Handler(BaseHTTPRequestHandler):
                 if not data:
                     raise NotFound()
                 return self.send(200, data, sniff(data), "public, max-age=86400")
+            if len(parts) == 2 and parts[0] == "backup" and BACKUP_NAME.match(parts[1]):
+                fp = os.path.join(BACKUP_DIR, parts[1])
+                if not os.path.isfile(fp):
+                    raise NotFound()
+                with open(fp, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Content-Disposition", f'attachment; filename="{parts[1]}"')
+                self.send_header("Cache-Control", "no-store")
+                for k, v in SECURITY_HEADERS.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if len(parts) == 2 and parts[0] == "static":
                 name = os.path.basename(parts[1])
                 fp = os.path.join(STATIC_DIR, name)
@@ -1034,6 +1214,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     init_db()
     threading.Thread(target=poll_loop, daemon=True).start()
+    threading.Thread(target=backup_loop, daemon=True).start()
     log.info("web UI on port %d", WEB_PORT)
     if ALLOWED_HOSTS:
         log.info("web UI answers to: %s (plus localhost)", ", ".join(sorted(ALLOWED_HOSTS)))

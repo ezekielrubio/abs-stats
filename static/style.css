@@ -330,3 +330,8 @@ p.small { font-size: .85rem; margin-top: .6rem; }
 .range-note { color: var(--muted); font-weight: 400; font-size: .85em; }
 td.num .s { font-size: .8rem; font-weight: 400; }
 .b-summary { margin: 0 0 .9rem; }
+label.check { display: inline-flex; align-items: center; gap: .4rem; }
+.toolbar input[type="time"] { flex: 0 0 auto; min-width: 0; width: auto; }
+code { font-size: .9em; }
+.toolbar label.check input { flex: 0 0 auto; min-width: 0; width: auto; }
+.section-head > button { margin-left: auto; align-self: center; }
