@@ -36,6 +36,13 @@ async function api(path) {
   return r.json();
 }
 
+// Full length as days, hours, minutes and seconds, leaving out leading zero units: "3d 4h 0m 12s", "45m 3s".
+function durFull(sec) {
+  let t = Math.round(sec || 0);
+  const parts = [[Math.floor(t / 86400), "d"], [Math.floor((t % 86400) / 3600), "h"], [Math.floor((t % 3600) / 60), "m"], [t % 60, "s"]];
+  const first = parts.findIndex(([v]) => v > 0);
+  return first < 0 ? "0s" : parts.slice(first).map(([v, u]) => `${v}${u}`).join(" ");
+}
 function dur(sec) {
   sec = Math.round(sec || 0);
   if (sec < 60) return `${sec}s`;
@@ -465,19 +472,11 @@ async function pageBooks(params) {
     if (st.s === "none" || !r) return st.s;
     return st.at && st.at >= r[0] && st.at <= r[1] ? st.s : "out";
   };
-  const counts = (uid) => {
-    const c = { fin: 0, prog: 0, none: 0, out: 0 };
-    for (const b of books) { const s = eff(b, uid); if (s !== "none" || !b.removed) c[s]++; }
-    return c;
-  };
-  const live = books.filter((b) => !b.removed);
 
   view.innerHTML = `
     <section style="margin-top:.5rem">
       <h1>Books</h1>
       <p class="muted">Every book in your libraries with each listener's status, plus finished or started books that have since been removed.</p>
-      <div class="windows" id="b-summary" style="margin-top:1rem"></div>
-      <p class="muted small" id="b-range-note" hidden></p>
     </section>
     <section>
       <div class="toolbar">
@@ -495,6 +494,8 @@ async function pageBooks(params) {
         <button id="b-csv" type="button">Export CSV</button>
         <span class="info" id="b-info"></span>
       </div>
+      <div class="windows b-summary" id="b-summary"></div>
+      <p class="muted small" id="b-range-note" hidden></p>
       <div id="b-table"></div>
     </section>`;
 
@@ -522,22 +523,35 @@ async function pageBooks(params) {
     return list.sort(sorters[state.sort] || sorters.title);
   };
 
-  const renderSummary = () => {
+  // Summary of the books currently shown (search, user, status and date filters all apply). Each book counts once,
+  // by its furthest status among the selected listener(s): finished, then in progress, then not started.
+  const renderSummary = (list) => {
     const sfx = rangeText();
-    const finAll = books.filter((b) => users.length && users.every((u) => eff(b, u.id) === "fin")).length;
-    const finAny = books.filter((b) => users.some((u) => eff(b, u.id) === "fin")).length;
-    const noneAll = live.filter((b) => users.every((u) => b.st[u.id].s === "none")).length;
-    $("#b-summary").innerHTML = users.map((u) => { const c = counts(u.id);
-        return `<div><b class="num">${n(c.fin)}</b><span>finished by ${esc(u.username)}${esc(sfx)}<br>${n(c.prog)} ${sfx ? "listened to, not finished" : "in progress"}, ${n(c.none)} not started</span></div>`; }).join("")
-      + (users.length > 1 ? `<div><b class="num">${n(finAll)}</b><span>finished by everyone${esc(sfx)}<br>${n(finAny)} finished by anyone</span></div>
-        <div><b class="num">${n(noneAll)}</b><span>not started by anyone<br>of ${n(live.length)} books in the library</span></div>` : "");
+    const sc = scope();
+    const who = state.user ? `by ${sc[0].username}` : (users.length > 1 ? "by anyone" : "");
+    const c = { fin: 0, finSec: 0, prog: 0, progSec: 0, leftSec: 0, none: 0 };
+    for (const b of list) {
+      const sts = sc.map((u) => eff(b, u.id));
+      const len = b.duration || 0;
+      if (sts.includes("fin")) { c.fin++; c.finSec += len; }
+      else if (sts.includes("prog")) {
+        const pct = Math.max(...sc.map((u) => (b.st[u.id].s === "prog" ? b.st[u.id].pct || 0 : 0)));
+        c.prog++; c.progSec += len * pct; c.leftSec += len * (1 - pct);
+      } else if (!b.removed && sc.every((u) => b.st[u.id].s === "none")) c.none++;
+    }
+    $("#b-summary").innerHTML = `
+      <div><b class="num">${n(c.fin)}</b><span>books finished ${esc(who)}${esc(sfx)}<br>${esc(durFull(c.finSec))} total length</span></div>
+      <div><b class="num">${n(c.prog)}</b><span>books in progress ${esc(who)}${esc(sfx)}<br>${esc(durFull(c.progSec))} listened, ${esc(durFull(c.leftSec))} left</span></div>
+      <div><b class="num">${n(c.none)}</b><span>books not started ${state.user ? `by ${esc(sc[0].username)}` : (users.length > 1 ? "by anyone" : "")}<br>of the ${n(list.length)} books shown</span></div>`;
     const note = $("#b-range-note");
     note.hidden = !sfx;
-    note.textContent = sfx ? `Showing books finished or last listened to${sfx}. "Not started" isn't affected by dates.` : "";
+    note.textContent = !sfx ? "" : ["none", "none_all"].includes(state.status)
+      ? `"Not started" books have no date, so the date range doesn't change this list.`
+      : `Showing books finished or last listened to${sfx}.`;
   };
   const render = () => {
-    renderSummary();
     const list = visible();
+    renderSummary(list);
     const cols = scope();
     $("#b-info").textContent = `${n(list.length)} of ${n(books.length)} books`;
     $("#b-table").innerHTML = list.length ? `<div class="table-wrap"><table class="books">
