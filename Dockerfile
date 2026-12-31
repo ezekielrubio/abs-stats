@@ -1,5 +1,9 @@
-# Base image pinned by digest (python:3.12-alpine); Dependabot proposes updates.
-FROM python:3.12-alpine@sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7
+# Base image pinned by digest (python:3.15-alpine); Dependabot proposes updates.
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
+# The app uses only the standard library, so the packaging tools are removed from the runtime image
+# (less to patch, and nothing a scanner flags in tools that never run). The find lists any leftovers in the build log.
+RUN python -m pip uninstall -y pip setuptools wheel 2>/dev/null; \
+    find / -xdev \( -iname '*setuptools*' -o -iname '*.spdx.json' \) 2>/dev/null; true
 # apk upgrade applies Alpine security fixes released after the pinned base image was built.
 RUN apk upgrade --no-cache \
  && apk add --no-cache tzdata \
